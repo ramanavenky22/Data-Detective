@@ -1,0 +1,395 @@
+"""Deterministic, execution-grounded verifier for Data Detective.
+
+The verifier inspects a candidate SQL query using three evidence sources:
+
+* the query text (parsed with sqlglot),
+* schema metadata (primary keys / foreign keys from schema.sql),
+* results of executing the query and derived probe queries in DuckDB,
+
+plus a small ``verification_spec`` that is derived from the *question* (never from
+the trusted or buggy SQL). It never looks at ``correct_sql`` or expected results;
+comparison against ground truth happens only in evaluate.py.
+
+Each check returns a CheckResult with status "pass", "fail" or "skip" and a
+human-readable evidence string. A query is flagged if any check fails.
+"""
+
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass, field
+
+import duckdb
+import sqlglot
+from sqlglot import exp
+
+from db import load_schema_metadata, run_query, sql_string
+
+STATIC = "static"        # query text + schema metadata only
+EXECUTION = "execution"  # requires executing the query or probe queries
+
+
+@dataclass
+class CheckResult:
+    name: str
+    kind: str
+    status: str  # pass | fail | skip
+    evidence: str
+
+    @property
+    def failed(self) -> bool:
+        return self.status == "fail"
+
+
+@dataclass
+class Verdict:
+    flagged: bool
+    checks: list[CheckResult] = field(default_factory=list)
+    result: list[dict] | None = None
+    error: str | None = None
+
+    def to_dict(self) -> dict:
+        return {
+            "flagged": self.flagged,
+            "error": self.error,
+            "result": self.result,
+            "checks": [asdict(c) for c in self.checks],
+        }
+
+
+# --------------------------------------------------------------------------- parsing
+
+
+def _outer_select(tree: exp.Expression) -> exp.Select | None:
+    return tree if isinstance(tree, exp.Select) else tree.find(exp.Select)
+
+
+def _from_clause(select: exp.Select):
+    return select.args.get("from_") or select.args.get("from")
+
+
+def _alias_map(select: exp.Select, schema_tables: set[str]) -> dict[str, str]:
+    """Map alias (and bare name) -> base table for tables directly in the outer FROM/JOINs."""
+    sources = []
+    from_clause = _from_clause(select)
+    if from_clause is not None:
+        sources.append(from_clause.this)
+    sources.extend(j.this for j in select.args.get("joins") or [])
+    mapping: dict[str, str] = {}
+    for source in sources:
+        if isinstance(source, exp.Table) and source.name.lower() in schema_tables:
+            table = source.name.lower()
+            mapping[table] = table
+            if source.alias:
+                mapping[source.alias.lower()] = table
+    return mapping
+
+
+def _resolve(column: exp.Column, aliases: dict[str, str], columns_by_table: dict) -> str | None:
+    """Resolve a column reference to its base table, or None if unknown/ambiguous."""
+    if column.table:
+        return aliases.get(column.table.lower())
+    owners = {t for t in set(aliases.values()) if column.name.lower() in columns_by_table.get(t, ())}
+    return owners.pop() if len(owners) == 1 else None
+
+
+def _columns_by_table(connection: duckdb.DuckDBPyConnection) -> dict[str, set[str]]:
+    rows = connection.execute(
+        "SELECT table_name, column_name FROM information_schema.columns"
+    ).fetchall()
+    out: dict[str, set[str]] = {}
+    for table, column in rows:
+        out.setdefault(table.lower(), set()).add(column.lower())
+    return out
+
+
+def _string_literal(node: exp.Expression) -> str | None:
+    return node.this if isinstance(node, exp.Literal) and node.is_string else None
+
+
+def _equality_filters(where: exp.Expression | None):
+    """Yield (column, literal) pairs for `col = 'x'` and `col IN ('x', ...)` predicates."""
+    if where is None:
+        return
+    for node in where.find_all(exp.EQ, exp.In):
+        if isinstance(node, exp.EQ):
+            left, right = node.this, node.expression
+            if isinstance(right, exp.Column):
+                left, right = right, left
+            literal = _string_literal(right)
+            if isinstance(left, exp.Column) and literal is not None:
+                yield left, literal
+        elif isinstance(node.this, exp.Column) and not node.args.get("query"):
+            for item in node.expressions:
+                literal = _string_literal(item)
+                if literal is not None:
+                    yield node.this, literal
+
+
+# --------------------------------------------------------------------------- checks
+
+
+def check_join_keys(select, aliases, meta, columns_by_table) -> CheckResult:
+    """Every equi-join predicate should follow a declared FK -> PK relationship."""
+    name = "join_keys"
+    fk_pairs = set()
+    for child, ccol, parent, pcol in meta["foreign_keys"]:
+        fk_pairs.add(((child, ccol), (parent, pcol)))
+        fk_pairs.add(((parent, pcol), (child, ccol)))
+    joins = select.args.get("joins") or []
+    if not joins:
+        return CheckResult(name, STATIC, "skip", "Query has no joins.")
+
+    problems, checked = [], 0
+    seen_tables = [aliases.get(_from_clause(select).this.name.lower())] if _from_clause(select) else []
+    for join in joins:
+        right = join.this
+        right_table = aliases.get(right.alias_or_name.lower()) if isinstance(right, exp.Table) else None
+        if join.args.get("using"):
+            for ident in join.args["using"]:
+                col = ident.name.lower()
+                ok = any(
+                    ((left, col), (right_table, col)) in fk_pairs for left in seen_tables if left
+                )
+                checked += 1
+                if not ok:
+                    problems.append(f"USING ({col}) joining {right_table} is not a declared FK/PK relationship")
+        on = join.args.get("on")
+        if on is not None:
+            for eq in on.find_all(exp.EQ):
+                if not (isinstance(eq.this, exp.Column) and isinstance(eq.expression, exp.Column)):
+                    continue
+                lt = _resolve(eq.this, aliases, columns_by_table)
+                rt = _resolve(eq.expression, aliases, columns_by_table)
+                if lt is None or rt is None:
+                    continue
+                checked += 1
+                pair = ((lt, eq.this.name.lower()), (rt, eq.expression.name.lower()))
+                if pair not in fk_pairs:
+                    problems.append(
+                        f"{lt}.{pair[0][1]} = {rt}.{pair[1][1]} is not a declared FK/PK relationship"
+                    )
+        if right_table:
+            seen_tables.append(right_table)
+
+    if problems:
+        return CheckResult(name, STATIC, "fail", "; ".join(problems))
+    if not checked:
+        return CheckResult(name, STATIC, "skip", "No resolvable equi-join predicates.")
+    return CheckResult(name, STATIC, "pass", f"{checked} join predicate(s) follow declared foreign keys.")
+
+
+def check_required_filters(select, spec, aliases, columns_by_table) -> CheckResult:
+    """The WHERE clause must enforce the population restrictions stated in the question."""
+    name = "required_filters"
+    required = spec.get("required_filters") or []
+    if not required:
+        return CheckResult(name, STATIC, "skip", "Question states no population filter.")
+    present = set()
+    for scope in _row_source_selects(select):
+        where = scope.args.get("where")
+        present |= {(col.name.lower(), literal)
+                    for col, literal in _equality_filters(where.this if where else None)}
+    missing = [f"{r['column']} = '{r['value']}'" for r in required if (r["column"].lower(), r["value"]) not in present]
+    if missing:
+        return CheckResult(
+            name, STATIC, "fail",
+            "Question restricts the population to " + ", ".join(missing)
+            + " but no WHERE clause scoping the aggregated rows enforces it.",
+        )
+    return CheckResult(name, STATIC, "pass", "All question filters are enforced by a WHERE clause.")
+
+
+def _row_source_selects(select: exp.Select) -> list[exp.Select]:
+    """The outer SELECT plus SELECTs that define its rows (CTEs and FROM/JOIN subqueries).
+
+    Subqueries used only as predicates (EXISTS / IN) or inside CASE are excluded: a filter
+    there does not restrict the population being aggregated.
+    """
+    scopes, stack = [], [select]
+    while stack:
+        current = stack.pop()
+        scopes.append(current)
+        with_ = current.args.get("with_") or current.args.get("with")
+        if with_ is not None:
+            stack.extend(cte.this for cte in with_.expressions if isinstance(cte.this, exp.Select))
+        sources = []
+        from_clause = _from_clause(current)
+        if from_clause is not None:
+            sources.append(from_clause.this)
+        sources.extend(j.this for j in current.args.get("joins") or [])
+        for source in sources:
+            if isinstance(source, exp.Subquery) and isinstance(source.this, exp.Select):
+                stack.append(source.this)
+    return scopes
+
+
+def check_grouping(select, spec) -> CheckResult:
+    """GROUP BY columns must match the grouping level asked for by the question."""
+    name = "grouping"
+    expected = spec.get("expected_group_by")
+    if expected is None:
+        return CheckResult(name, STATIC, "skip", "Question does not specify a grouping level.")
+    group = select.args.get("group")
+    has_outer_aggregate = any(
+        not isinstance(node.find_ancestor(exp.Window), exp.Window)
+        for node in select.find_all(exp.AggFunc)
+        if node.find_ancestor(exp.Select) is select
+    )
+    if group is None and not has_outer_aggregate:
+        # The outer query only projects rows; the grouping level is set by a CTE or
+        # derived table it reads from (e.g. WITH t AS (... GROUP BY segment) SELECT ... FROM t).
+        for scope in _row_source_selects(select)[1:]:
+            if scope.args.get("group") is not None:
+                select, group = scope, scope.args["group"]
+                break
+    actual = set()
+    if group is not None:
+        for item in group.expressions:
+            if isinstance(item, exp.Column):
+                actual.add(item.name.lower())
+            elif isinstance(item, exp.Literal):  # GROUP BY 1, 2 -> resolve positional
+                position = int(item.this) - 1
+                target = select.expressions[position]
+                inner = target.this if isinstance(target, exp.Alias) else target
+                actual.add(inner.name.lower() if isinstance(inner, exp.Column) else target.alias_or_name.lower())
+            else:
+                actual.add(item.sql().lower())
+    expected_set = {c.lower() for c in expected}
+    if actual != expected_set:
+        return CheckResult(
+            name, STATIC, "fail",
+            f"Question asks for grouping by {sorted(expected_set) or 'nothing'}, query groups by {sorted(actual) or 'nothing'}.",
+        )
+    return CheckResult(name, STATIC, "pass", f"Groups by {sorted(actual) or 'nothing'} as asked.")
+
+
+def check_fanout(connection, select, aliases, meta, columns_by_table) -> CheckResult:
+    """Aggregated measures must not be duplicated by joins (joined rows vs distinct source keys)."""
+    name = "join_fanout"
+    measure_tables = set()
+    for agg in select.find_all(exp.Sum, exp.Avg):
+        for col in agg.find_all(exp.Column):
+            table = _resolve(col, aliases, columns_by_table)
+            if table:
+                measure_tables.add(table)
+    if not measure_tables or not select.args.get("joins"):
+        return CheckResult(name, EXECUTION, "skip", "No SUM/AVG over joined base tables.")
+
+    reverse = {}
+    for alias, table in aliases.items():
+        if alias != table or table not in reverse:
+            reverse[table] = alias
+    problems, evidence = [], []
+    for table in sorted(measure_tables):
+        pk = meta["primary_keys"].get(table)
+        if not pk:
+            continue
+        alias = reverse[table]
+        key_expr = "concat_ws('|', " + ", ".join(f"{alias}.{c}" for c in pk) + ")"
+        probe = select.copy()
+        probe.set("expressions", [sqlglot.parse_one(f"COUNT(*) AS joined_rows"),
+                                  sqlglot.parse_one(f"COUNT(DISTINCT {key_expr}) AS distinct_rows")])
+        for arg in ("group", "order", "limit", "having", "qualify"):
+            probe.set(arg, None)
+        probe_sql = probe.sql(dialect="duckdb")
+        try:
+            row = run_query(connection, probe_sql)[0]
+        except duckdb.Error as error:
+            return CheckResult(name, EXECUTION, "skip", f"Probe query failed: {error}")
+        joined, distinct = row["joined_rows"], row["distinct_rows"]
+        if joined > distinct:
+            problems.append(
+                f"{table} rows are duplicated by the joins: {joined} joined rows for {distinct} distinct "
+                f"{table} rows (x{joined / distinct:.2f}), so SUM/AVG over {table} is inflated"
+            )
+        else:
+            evidence.append(f"{table}: {joined} joined rows = {distinct} distinct rows")
+    if problems:
+        return CheckResult(name, EXECUTION, "fail", "; ".join(problems))
+    if not evidence:
+        return CheckResult(name, EXECUTION, "skip", "Measure tables have no primary key.")
+    return CheckResult(name, EXECUTION, "pass", "; ".join(evidence))
+
+
+def check_filter_domain(connection, select, aliases, columns_by_table) -> CheckResult:
+    """Every string literal used in a WHERE equality must exist in that column's data."""
+    name = "filter_literal_domain"
+    where = select.args.get("where")
+    pairs = list(_equality_filters(where.this if where else None))
+    if not pairs:
+        return CheckResult(name, EXECUTION, "skip", "No string equality filters.")
+    problems, ok = [], 0
+    for col, literal in pairs:
+        table = _resolve(col, aliases, columns_by_table)
+        if table is None:
+            continue
+        count = connection.execute(
+            f"SELECT COUNT(*) FROM {table} WHERE {col.name} = {sql_string(literal)}"
+        ).fetchone()[0]
+        if count == 0:
+            values = [r[0] for r in connection.execute(
+                f"SELECT DISTINCT {col.name} FROM {table} ORDER BY 1 LIMIT 10").fetchall()]
+            problems.append(f"{table}.{col.name} = '{literal}' matches 0 rows (existing values: {values})")
+        else:
+            ok += 1
+    if problems:
+        return CheckResult(name, EXECUTION, "fail", "; ".join(problems))
+    if not ok:
+        return CheckResult(name, EXECUTION, "skip", "No resolvable filter columns.")
+    return CheckResult(name, EXECUTION, "pass", f"{ok} filter literal(s) match existing data.")
+
+
+def check_result_sanity(result: list[dict], spec) -> CheckResult:
+    """Basic properties of the executed result: non-empty, no NULLs, rates within [0, 1]."""
+    name = "result_sanity"
+    if not result:
+        return CheckResult(name, EXECUTION, "fail", "Query executed but returned no rows.")
+    nulls = [k for row in result for k, v in row.items() if v is None]
+    if nulls:
+        return CheckResult(name, EXECUTION, "fail", f"Result contains NULLs in {sorted(set(nulls))}.")
+    if spec.get("result_type") == "rate":
+        bad = [v for row in result for v in row.values()
+               if isinstance(v, (int, float)) and not 0 <= v <= 1]
+        if bad:
+            return CheckResult(name, EXECUTION, "fail", f"Rate values outside [0, 1]: {bad}.")
+    return CheckResult(name, EXECUTION, "pass", f"{len(result)} row(s), no NULLs.")
+
+
+# --------------------------------------------------------------------------- entry point
+
+
+def verify(connection: duckdb.DuckDBPyConnection, sql: str, spec: dict | None = None,
+           kinds: tuple[str, ...] = (STATIC, EXECUTION)) -> Verdict:
+    """Run the enabled check kinds on a candidate query and return a verdict with evidence."""
+    spec = spec or {}
+    meta = load_schema_metadata()
+    columns_by_table = _columns_by_table(connection)
+
+    try:
+        result = run_query(connection, sql)
+    except duckdb.Error as error:
+        check = CheckResult("executes", EXECUTION, "fail", f"Query failed to execute: {error}")
+        return Verdict(flagged=True, checks=[check], error=str(error))
+    checks = [CheckResult("executes", EXECUTION, "pass", "Query executed successfully.")]
+
+    try:
+        tree = sqlglot.parse_one(sql, read="duckdb")
+    except sqlglot.errors.ParseError as error:
+        checks.append(CheckResult("parse", STATIC, "skip", f"Could not parse query: {error}"))
+        tree = None
+    select = _outer_select(tree) if tree is not None else None
+
+    if select is not None:
+        aliases = _alias_map(select, set(meta["primary_keys"]))
+        if STATIC in kinds:
+            checks.append(check_join_keys(select, aliases, meta, columns_by_table))
+            checks.append(check_required_filters(select, spec, aliases, columns_by_table))
+            checks.append(check_grouping(select, spec))
+        if EXECUTION in kinds:
+            checks.append(check_fanout(connection, select, aliases, meta, columns_by_table))
+            checks.append(check_filter_domain(connection, select, aliases, columns_by_table))
+    if EXECUTION in kinds:
+        checks.append(check_result_sanity(result, spec))
+
+    flagged = any(c.failed for c in checks if c.kind in kinds or c.name == "executes")
+    return Verdict(flagged=flagged, checks=checks, result=result)

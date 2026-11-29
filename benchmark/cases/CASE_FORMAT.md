@@ -19,3 +19,13 @@ The schema and CSV files under `data/` are loaded into an in-memory DuckDB datab
 ## Positive and Negative Cases
 
 Positive cases contain a real, intentionally introduced semantic error and use `expected_detection: true`. Negative cases contain a correct query or a harmless query variation and use `expected_detection: false`. Both are needed to measure detection accuracy and false-positive rate.
+
+For negative cases, `buggy_sql` holds the harmless variant (the candidate the verifier judges), `error_type` is `"negative_control"`, `expected_buggy_result` equals `expected_correct_result`, and the optional `variant_of` field names the positive case that asks the same question.
+
+## Optional Fields Used by the Verifier
+
+- `verification_spec`: what the question itself requires, written from the question text only (never from either query). The deterministic verifier (`benchmark/verifier.py`) reads it; it never reads `correct_sql` or expected results.
+  - `required_filters`: list of `{"column": ..., "value": ...}` population restrictions stated in the question (e.g. completed orders only).
+  - `expected_group_by`: column names the answer must be grouped by (`[]` = a single overall value).
+  - `result_type`: `"rate"` when every numeric output must lie in [0, 1].
+- `variant_of`: see above.

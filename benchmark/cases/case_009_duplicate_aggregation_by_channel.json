@@ -1,0 +1,51 @@
+{
+  "case_id": "case_009_duplicate_aggregation_by_channel",
+  "question": "What is the total item revenue of completed orders that used at least one discount, by sales channel?",
+  "error_type": "duplicate_aggregation",
+  "correct_sql": "SELECT o.sales_channel, SUM(oi.quantity * oi.unit_price) AS revenue FROM orders o JOIN order_items oi ON o.order_id = oi.order_id WHERE o.status = 'completed' AND o.order_id IN (SELECT order_id FROM order_discounts) GROUP BY o.sales_channel ORDER BY o.sales_channel;",
+  "buggy_sql": "SELECT o.sales_channel, SUM(oi.quantity * oi.unit_price) AS revenue FROM orders o JOIN order_items oi ON o.order_id = oi.order_id JOIN order_discounts d ON o.order_id = d.order_id WHERE o.status = 'completed' GROUP BY o.sales_channel ORDER BY o.sales_channel;",
+  "expected_detection": true,
+  "expected_correct_result": [
+    {
+      "sales_channel": "online",
+      "revenue": 40.0
+    },
+    {
+      "sales_channel": "partner",
+      "revenue": 40.0
+    },
+    {
+      "sales_channel": "retail",
+      "revenue": 100.0
+    }
+  ],
+  "expected_buggy_result": [
+    {
+      "sales_channel": "online",
+      "revenue": 80.0
+    },
+    {
+      "sales_channel": "partner",
+      "revenue": 40.0
+    },
+    {
+      "sales_channel": "retail",
+      "revenue": 100.0
+    }
+  ],
+  "evidence_expectations": [
+    "Order O1001 has two discount rows, so joining order_discounts duplicates each of its items.",
+    "Online revenue doubles from 40.0 to 80.0."
+  ],
+  "verification_spec": {
+    "required_filters": [
+      {
+        "column": "status",
+        "value": "completed"
+      }
+    ],
+    "expected_group_by": [
+      "sales_channel"
+    ]
+  }
+}
