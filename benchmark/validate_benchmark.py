@@ -1,4 +1,4 @@
-"""Validate the expected results for the starter benchmark case."""
+"""Validate benchmark cases locally without sending ground truth to an LLM."""
 
 import json
 from pathlib import Path
@@ -8,7 +8,7 @@ import duckdb
 
 BENCHMARK_DIR = Path(__file__).resolve().parent
 DATA_DIR = BENCHMARK_DIR / "data"
-CASE_PATH = BENCHMARK_DIR / "cases" / "case_001_wrong_join.json"
+CASES_DIR = BENCHMARK_DIR / "cases"
 TABLES = ("customers", "products", "orders", "order_discounts", "order_items")
 
 
@@ -24,7 +24,11 @@ def run_query(connection: duckdb.DuckDBPyConnection, query: str) -> list[dict]:
 
 
 def main() -> int:
-    case = json.loads(CASE_PATH.read_text(encoding="utf-8"))
+    case_paths = sorted(CASES_DIR.glob("*.json"))
+    if not case_paths:
+        print("FAIL: no benchmark case JSON files found")
+        return 1
+
     connection = duckdb.connect(":memory:")
 
     try:
@@ -36,26 +40,44 @@ def main() -> int:
                 "(HEADER, DELIMITER ',')"
             )
 
-        checks = (
-            ("correct_sql", "expected_correct_result"),
-            ("buggy_sql", "expected_buggy_result"),
-        )
-        passed = True
-        for query_key, expected_key in checks:
-            actual = run_query(connection, case[query_key])
-            expected = case[expected_key]
-            matches = actual == expected
-            if matches:
-                print(f"PASS: {query_key} matches {expected_key}")
-            else:
-                print(f"FAIL: {query_key} does not match {expected_key}")
-                print(f"  Expected: {expected}")
-                print(f"  Actual:   {actual}")
-                passed = False
+        all_passed = True
+        for case_path in case_paths:
+            case = json.loads(case_path.read_text(encoding="utf-8"))
+            case_id = case.get("case_id", case_path.stem)
+            actual_results = {}
+            case_passed = True
 
-        overall = "PASS" if passed else "FAIL"
-        print(f"{overall}: benchmark validation")
-        return 0 if passed else 1
+            for query_key, expected_key in (
+                ("correct_sql", "expected_correct_result"),
+                ("buggy_sql", "expected_buggy_result"),
+            ):
+                actual = run_query(connection, case[query_key])
+                expected = case[expected_key]
+                actual_results[query_key] = actual
+                if actual != expected:
+                    case_passed = False
+                    print(f"  FAIL: {query_key} does not match {expected_key}")
+                    print(f"    Expected: {expected}")
+                    print(f"    Actual:   {actual}")
+
+            results_differ = (
+                actual_results["correct_sql"] != actual_results["buggy_sql"]
+            )
+            if results_differ != case["expected_detection"]:
+                case_passed = False
+                print(
+                    "  FAIL: expected_detection is "
+                    f"{case['expected_detection']}, but query results "
+                    f"differ={results_differ}"
+                )
+
+            status = "PASS" if case_passed else "FAIL"
+            print(f"{status}: {case_id}")
+            all_passed = all_passed and case_passed
+
+        overall = "PASS" if all_passed else "FAIL"
+        print(f"{overall}: benchmark validation ({len(case_paths)} cases)")
+        return 0 if all_passed else 1
     finally:
         connection.close()
 

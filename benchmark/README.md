@@ -36,14 +36,11 @@ python -m pip install -r benchmark/requirements.txt
 python benchmark/validate_benchmark.py
 ```
 
-The validator loads the schema and CSV files directly into an in-memory DuckDB database, then checks both query results against the case fixture. No persistent database file is needed.
+The validator discovers every `cases/*.json` file, loads the schema and CSV files directly into an in-memory DuckDB database, and checks both queries against their expected results. No persistent database file is needed.
 
-## Next Cases
+Case files contain ground truth for local validation. Do not include `correct_sql`, `expected_correct_result`, or `expected_buggy_result` in prompts to an LLM during generation or critique experiments. The validator runs locally and makes no LLM calls.
 
-The initial presentation benchmark should add cases for:
+## Current Case Coverage
 
-1. Duplicate aggregation caused by a many-to-many join.
-2. Incorrect status or category filter.
-3. Wrong denominator for a percentage or rate.
+The cases cover wrong joins, incorrect status and sales-channel filters, wrong denominators, and duplicate aggregation through discount rows. Three negative controls contain harmless SQL variations and are expected not to be flagged.
 
-The exact final number of cases remains open. A small first benchmark can be used to validate the pipeline before expanding it.
