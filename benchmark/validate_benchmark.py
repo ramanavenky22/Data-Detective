@@ -45,9 +45,10 @@ def main() -> int:
             actual = run_query(connection, case[query_key])
             expected = case[expected_key]
             matches = actual == expected
-            status = "PASS" if matches else "FAIL"
-            print(f"{status}: {query_key} matches {expected_key}")
-            if not matches:
+            if matches:
+                print(f"PASS: {query_key} matches {expected_key}")
+            else:
+                print(f"FAIL: {query_key} does not match {expected_key}")
                 print(f"  Expected: {expected}")
                 print(f"  Actual:   {actual}")
                 passed = False
