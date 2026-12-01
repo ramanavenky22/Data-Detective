@@ -83,8 +83,10 @@ def tool_loop(llm: LLM, stage: str, messages: list[dict], toolbox: ToolBox, subm
             pass
         messages.append({"role": "user", "content": f"Continue using the tools, or call {submit_name} when done."})
 
+    fields = ", ".join(f'"{k}"' for k in submit_spec["function"]["parameters"]["required"])
     messages.append({"role": "user", "content": (
-        f"Tool budget exhausted. Reply now with only the JSON arguments for {submit_name}.")})
+        f"Tool budget exhausted. Reply now with only a JSON object with the keys {fields} "
+        f"(the arguments of {submit_name}).")})
     reply = llm.chat(stage, messages, json_mode=True)
     messages.append(reply)
     return parse_json(reply["content"]), messages
@@ -109,7 +111,7 @@ def generate_with_tools(llm: LLM, question: str) -> dict:
     toolbox = ToolBox()
     submission, _ = tool_loop(llm, "executor", prompts.executor_messages(question, schema, plan),
                               toolbox, prompts.SUBMIT_ANSWER_SPEC, role="executor", required_key="sql")
-    sql = str(submission.get("sql") or "")
+    sql = str(submission.get("sql") or submission.get("query") or "")
     return {"plan": plan, "sql": sql, "answer": submission.get("answer", ""),
             "reasoning": submission.get("reasoning", ""), "trace": toolbox.trace,
             "execution": execute(read_only_connection(), sql)}

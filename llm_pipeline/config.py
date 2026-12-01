@@ -30,6 +30,7 @@ class ModelConfig:
     open_source: bool
     input_price: float     # USD per 1M input tokens
     output_price: float    # USD per 1M output tokens
+    timeout_s: float = 90.0  # per request; a timed-out request is retried
 
     def api_key(self) -> str:
         if self.api_key_env is None:
@@ -54,19 +55,20 @@ MODELS = {
             open_source=True,
             input_price=0.0,
             output_price=0.0,
+            timeout_s=300.0,  # local inference on long prompts can take minutes
         ),
         ModelConfig(
-            name="llama-3.3-70b",
-            model_id="llama-3.3-70b-versatile",
+            name="gpt-oss-120b",
+            model_id=os.environ.get("GROQ_MODEL", "openai/gpt-oss-120b"),
             base_url="https://api.groq.com/openai/v1",
             api_key_env="GROQ_API_KEY",
             open_source=True,
-            input_price=0.59,
-            output_price=0.79,
+            input_price=0.15,
+            output_price=0.75,
         ),
         ModelConfig(
             name="gemini-flash",
-            model_id=os.environ.get("GEMINI_MODEL", "gemini-2.5-flash"),
+            model_id=os.environ.get("GEMINI_MODEL", "gemini-3.6-flash"),
             base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
             api_key_env="GEMINI_API_KEY",
             open_source=False,
