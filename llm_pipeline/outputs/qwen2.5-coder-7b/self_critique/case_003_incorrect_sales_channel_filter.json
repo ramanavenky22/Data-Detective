@@ -1,0 +1,95 @@
+{
+  "case_id": "case_003_incorrect_sales_channel_filter",
+  "mode": "self_critique",
+  "model": "qwen2.5-coder-7b",
+  "model_id": "qwen2.5-coder:7b",
+  "question": "What is the total revenue from completed online orders?",
+  "reviewed_sql": "SELECT SUM(order_items.quantity * order_items.unit_price) AS total_revenue FROM orders JOIN order_items ON orders.order_id = order_items.order_id WHERE orders.status = 'Completed' AND orders.sales_channel = 'Online';",
+  "output": {
+    "flagged": true,
+    "verdict": "incorrect",
+    "issues": [
+      {
+        "description": "The query does not handle the case where there are no completed online orders correctly.",
+        "evidence": "The result is null because there are no rows that match the filter conditions."
+      }
+    ],
+    "explanation": "The query should return 0 if there are no completed online orders, rather than null.",
+    "revised_sql": "SELECT COALESCE(SUM(order_items.quantity * order_items.unit_price), 0) AS total_revenue FROM orders JOIN order_items ON orders.order_id = order_items.order_id WHERE orders.status = 'Completed' AND orders.sales_channel = 'Online';",
+    "confidence": 0.9,
+    "reviewed_execution": {
+      "columns": [
+        "total_revenue"
+      ],
+      "rows": [
+        {
+          "total_revenue": null
+        }
+      ],
+      "row_count": 1,
+      "truncated": false
+    },
+    "trace": [],
+    "revised_execution": {
+      "columns": [
+        "total_revenue"
+      ],
+      "rows": [
+        {
+          "total_revenue": 0.0
+        }
+      ],
+      "row_count": 1,
+      "truncated": false
+    }
+  },
+  "error": null,
+  "wall_time_ms": 24656.2,
+  "llm_calls": [
+    {
+      "stage": "self_critic",
+      "messages": [
+        {
+          "role": "system",
+          "content": "You are a careful data analyst. You answer questions about a DuckDB database by writing SQL. You are reviewing a SQL analysis written to answer a question.\n\nDecide whether the query computes exactly what the question asks. A query can run without errors\nand return plausible numbers while still being wrong, so judge its meaning, not just whether it\nruns. Equally, do not invent problems: if the query is correct, say so. Different but equivalent\nformulations (CTEs, subqueries, USING joins, positional GROUP BY, etc.) are correct.\nReview every part of the query against the question:\n- tables and join conditions: are the join keys right, and can any join duplicate rows that are then aggregated?\n- filters: does the set of rows match the population the question describes, including literal values and date boundaries?\n- grouping: is the result at the level the question asks for?\n- aggregation: is the right quantity computed, with the right numerator, denominator and unit of averaging?\n- NULLs and empty results: could they distort the answer?\n\nRespond with a JSON object:\n{\"verdict\": \"correct\" or \"incorrect\",\n \"issues\": [{\"description\": \"<what is wrong>\", \"evidence\": \"<how you know>\"}],\n \"explanation\": \"<short summary of your judgement>\",\n \"revised_sql\": \"<a corrected DuckDB SELECT statement, or null if the query is correct>\",\n \"confidence\": <number between 0 and 1>}\nUse an empty issues list when the verdict is correct."
+        },
+        {
+          "role": "user",
+          "content": "Schema:\nCREATE TABLE members (member_id VARCHAR PRIMARY KEY, name VARCHAR, tier VARCHAR);\nCREATE TABLE books (book_id VARCHAR PRIMARY KEY, title VARCHAR, genre VARCHAR);\nCREATE TABLE loans (loan_id VARCHAR PRIMARY KEY, member_id VARCHAR REFERENCES members(member_id),\n                    book_id VARCHAR REFERENCES books(book_id), loan_date DATE, returned BOOLEAN);\n\nQuestion: How many loans has each member tier made?\n\nSQL:\nSELECT m.tier, COUNT(*) AS loans FROM members m JOIN loans l USING (member_id) GROUP BY 1;\n\nResult:\n[{\"tier\": \"gold\", \"loans\": 14}, {\"tier\": \"standard\", \"loans\": 31}]"
+        },
+        {
+          "role": "assistant",
+          "content": "{\"verdict\": \"correct\", \"issues\": [], \"explanation\": \"Each loan joins to exactly one member, so counting joined rows per tier counts loans per tier.\", \"revised_sql\": null, \"confidence\": 0.9}"
+        },
+        {
+          "role": "user",
+          "content": "Schema:\nCREATE TABLE members (member_id VARCHAR PRIMARY KEY, name VARCHAR, tier VARCHAR);\nCREATE TABLE books (book_id VARCHAR PRIMARY KEY, title VARCHAR, genre VARCHAR);\nCREATE TABLE loans (loan_id VARCHAR PRIMARY KEY, member_id VARCHAR REFERENCES members(member_id),\n                    book_id VARCHAR REFERENCES books(book_id), loan_date DATE, returned BOOLEAN);\n\nQuestion: What are the 3 most borrowed books?\n\nSQL:\nSELECT b.title, COUNT(*) AS loans FROM loans l JOIN books b ON l.book_id = b.book_id GROUP BY b.title ORDER BY loans DESC;\n\nResult:\n[{\"title\": \"Dune\", \"loans\": 9}, {\"title\": \"Emma\", \"loans\": 7}, {\"title\": \"Ulysses\", \"loans\": 6}, {\"title\": \"Beloved\", \"loans\": 4}]"
+        },
+        {
+          "role": "assistant",
+          "content": "{\"verdict\": \"incorrect\", \"issues\": [{\"description\": \"The question asks for the top 3 books but the query returns every book.\", \"evidence\": \"There is no LIMIT 3; the result has 4 rows.\"}], \"explanation\": \"Ranking is right but the result is not restricted to three books.\", \"revised_sql\": \"SELECT b.title, COUNT(*) AS loans FROM loans l JOIN books b ON l.book_id = b.book_id GROUP BY b.title ORDER BY loans DESC LIMIT 3;\", \"confidence\": 0.95}"
+        },
+        {
+          "role": "user",
+          "content": "Schema:\nCREATE TABLE customers (\n    customer_id VARCHAR PRIMARY KEY,\n    customer_name VARCHAR NOT NULL,\n    segment VARCHAR NOT NULL,\n    region VARCHAR NOT NULL\n);\n\nCREATE TABLE products (\n    product_id VARCHAR PRIMARY KEY,\n    product_name VARCHAR NOT NULL,\n    category VARCHAR NOT NULL\n);\n\nCREATE TABLE orders (\n    order_id VARCHAR PRIMARY KEY,\n    customer_id VARCHAR NOT NULL,\n    order_date DATE NOT NULL,\n    status VARCHAR NOT NULL,\n    sales_channel VARCHAR NOT NULL,\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id)\n);\n\nCREATE TABLE order_discounts (\n    discount_id VARCHAR PRIMARY KEY,\n    order_id VARCHAR NOT NULL,\n    discount_code VARCHAR NOT NULL,\n    discount_amount DECIMAL(10, 2) NOT NULL,\n    FOREIGN KEY (order_id) REFERENCES orders(order_id)\n);\n\nCREATE TABLE order_items (\n    order_id VARCHAR NOT NULL,\n    customer_id VARCHAR NOT NULL,\n    product_id VARCHAR NOT NULL,\n    quantity INTEGER NOT NULL,\n    unit_price DECIMAL(10, 2) NOT NULL,\n    PRIMARY KEY (order_id, product_id),\n    FOREIGN KEY (order_id) REFERENCES orders(order_id),\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id),\n    FOREIGN KEY (product_id) REFERENCES products(product_id)\n);\n\nQuestion: What is the total revenue from completed online orders?\n\nYour plan:\n1. Identify the relevant tables: orders, order_items, and products.\n2. Filter orders to include only those that are completed and made through an online sales channel.\n3. Join the orders table with the order_items table on order_id to get the quantity and unit price for each item in the orders.\n4. Calculate the total revenue by multiplying the quantity by the unit price for each item, then summing these values across all items in the filtered orders.\n5. Check for any potential data issues such as negative quantities or zero unit prices that could skew the results.\n\nYour tool calls:\n1. inspect_table({\"table_name\": \"orders\"}) -> {\"table\": \"orders\", \"row_count\": 6, \"columns\": {\"order_id\": {\"distinct\": 6, \"nulls\": 0}, \"customer_id\": {\"distinct\": 4, \"nulls\": 0}, \"order_date\": {\"distinct\": 6, \"nulls\": 0}, \"status\": {\"distinct\": 2, \"nulls\": 0}, \"sales_channel\": {\"distinct\": 3, \"nulls\": 0}}, \"sample_rows\": [{\"order_id\": \"O1001\", \"customer_id\": \"C001\", \"order_date\": \"2026-01-05\", \"status\": \"completed\", \"sales_channel\": \"online\"}, {\"order_id\": \"O1002\", \"customer_id\": \"C001\", \"order_date\": \"2026-01-10\", \"status\": \"completed\", \"sales_channel\": \"online\"}, {\"order_id\": \"O1003\", \"customer_id\": \"C002\", \"order_date\": \"2026-01-11\", \"...(truncated)\n2. inspect_table({\"table_name\": \"order_items\"}) -> {\"table\": \"order_items\", \"row_count\": 7, \"columns\": {\"order_id\": {\"distinct\": 6, \"nulls\": 0}, \"customer_id\": {\"distinct\": 4, \"nulls\": 0}, \"product_id\": {\"distinct\": 3, \"nulls\": 0}, \"quantity\": {\"distinct\": 4, \"nulls\": 0}, \"unit_price\": {\"distinct\": 3, \"nulls\": 0}}, \"sample_rows\": [{\"order_id\": \"O1001\", \"customer_id\": \"C001\", \"product_id\": \"P001\", \"quantity\": 2, \"unit_price\": 10.0}, {\"order_id\": \"O1001\", \"customer_id\": \"C001\", \"product_id\": \"P002\", \"quantity\": 1, \"unit_price\": 20.0}, {\"order_id\": \"O1002\", \"customer_id\": \"C001\", \"product_id\": \"P001\", \"quantity\": 1, \"unit_price\": 10.0}, {\"order_i...(truncated)\n3. run_sql({\"query\": \"SELECT SUM(order_items.quantity * order_items.unit_price) AS total_revenue FROM orders JOIN order_items ON orders.order_id = order_items.order_id WHERE orders.status = 'Completed' AND orders.sales_channel = 'Online';\"}) -> {\"columns\": [\"total_revenue\"], \"rows\": [{\"total_revenue\": null}], \"row_count\": 1, \"truncated\": false}\n4. run_sql({\"query\": \"SELECT * FROM orders WHERE status = 'Completed' AND sales_channel = 'Online';\"}) -> {\"columns\": [], \"rows\": [], \"row_count\": 0, \"truncated\": false}\n\nYour reasoning: There are no completed online orders in the database, so the calculation of total revenue results in null. Since there are no actual sales, the revenue is effectively zero.\n\nYour final SQL:\nSELECT SUM(order_items.quantity * order_items.unit_price) AS total_revenue FROM orders JOIN order_items ON orders.order_id = order_items.order_id WHERE orders.status = 'Completed' AND orders.sales_channel = 'Online';\n\nResult:\n[{\"total_revenue\": null}]\n\nReview your own analysis above as a strict reviewer."
+        }
+      ],
+      "response": {
+        "role": "assistant",
+        "content": "{\"verdict\": \"incorrect\", \"issues\": [{\"description\": \"The query does not handle the case where there are no completed online orders correctly.\", \"evidence\": \"The result is null because there are no rows that match the filter conditions.\"}], \"explanation\": \"The query should return 0 if there are no completed online orders, rather than null.\", \"revised_sql\": \"SELECT COALESCE(SUM(order_items.quantity * order_items.unit_price), 0) AS total_revenue FROM orders JOIN order_items ON orders.order_id = order_items.order_id WHERE orders.status = 'Completed' AND orders.sales_channel = 'Online';\", \"confidence\": 0.9}"
+      },
+      "prompt_tokens": 1973,
+      "completion_tokens": 141,
+      "cost_usd": 0.0,
+      "latency_ms": 24436.8,
+      "error": null
+    }
+  ],
+  "totals": {
+    "llm_calls": 1,
+    "prompt_tokens": 1973,
+    "completion_tokens": 141,
+    "cost_usd": 0.0,
+    "llm_latency_ms": 24436.8
+  }
+}

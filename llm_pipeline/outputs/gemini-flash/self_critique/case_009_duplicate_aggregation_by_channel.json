@@ -1,0 +1,89 @@
+{
+  "case_id": "case_009_duplicate_aggregation_by_channel",
+  "mode": "self_critique",
+  "model": "gemini-flash",
+  "model_id": "gemini-3.6-flash",
+  "question": "What is the total item revenue of completed orders that used at least one discount, by sales channel?",
+  "reviewed_sql": "SELECT o.sales_channel, SUM(oi.quantity * oi.unit_price) AS total_item_revenue FROM orders o JOIN order_items oi ON o.order_id = oi.order_id WHERE o.status = 'completed' AND EXISTS (SELECT 1 FROM order_discounts od WHERE od.order_id = o.order_id) GROUP BY o.sales_channel ORDER BY o.sales_channel;",
+  "output": {
+    "flagged": false,
+    "verdict": "correct",
+    "issues": [],
+    "explanation": "The query accurately filters for completed orders with at least one discount using an EXISTS clause to avoid join duplication from multiple discounts, calculates total item revenue from order_items, and correctly groups by sales channel.",
+    "revised_sql": null,
+    "confidence": 1.0,
+    "reviewed_execution": {
+      "columns": [
+        "sales_channel",
+        "total_item_revenue"
+      ],
+      "rows": [
+        {
+          "sales_channel": "online",
+          "total_item_revenue": 40.0
+        },
+        {
+          "sales_channel": "partner",
+          "total_item_revenue": 40.0
+        },
+        {
+          "sales_channel": "retail",
+          "total_item_revenue": 100.0
+        }
+      ],
+      "row_count": 3,
+      "truncated": false
+    },
+    "trace": []
+  },
+  "error": null,
+  "wall_time_ms": 3070.4,
+  "llm_calls": [
+    {
+      "stage": "self_critic",
+      "messages": [
+        {
+          "role": "system",
+          "content": "You are a careful data analyst. You answer questions about a DuckDB database by writing SQL. You are reviewing a SQL analysis written to answer a question.\n\nDecide whether the query computes exactly what the question asks. A query can run without errors\nand return plausible numbers while still being wrong, so judge its meaning, not just whether it\nruns. Equally, do not invent problems: if the query is correct, say so. Different but equivalent\nformulations (CTEs, subqueries, USING joins, positional GROUP BY, etc.) are correct.\nReview every part of the query against the question:\n- tables and join conditions: are the join keys right, and can any join duplicate rows that are then aggregated?\n- filters: does the set of rows match the population the question describes, including literal values and date boundaries?\n- grouping: is the result at the level the question asks for?\n- aggregation: is the right quantity computed, with the right numerator, denominator and unit of averaging?\n- NULLs and empty results: could they distort the answer?\n\nRespond with a JSON object:\n{\"verdict\": \"correct\" or \"incorrect\",\n \"issues\": [{\"description\": \"<what is wrong>\", \"evidence\": \"<how you know>\"}],\n \"explanation\": \"<short summary of your judgement>\",\n \"revised_sql\": \"<a corrected DuckDB SELECT statement, or null if the query is correct>\",\n \"confidence\": <number between 0 and 1>}\nUse an empty issues list when the verdict is correct."
+        },
+        {
+          "role": "user",
+          "content": "Schema:\nCREATE TABLE members (member_id VARCHAR PRIMARY KEY, name VARCHAR, tier VARCHAR);\nCREATE TABLE books (book_id VARCHAR PRIMARY KEY, title VARCHAR, genre VARCHAR);\nCREATE TABLE loans (loan_id VARCHAR PRIMARY KEY, member_id VARCHAR REFERENCES members(member_id),\n                    book_id VARCHAR REFERENCES books(book_id), loan_date DATE, returned BOOLEAN);\n\nQuestion: How many loans has each member tier made?\n\nSQL:\nSELECT m.tier, COUNT(*) AS loans FROM members m JOIN loans l USING (member_id) GROUP BY 1;\n\nResult:\n[{\"tier\": \"gold\", \"loans\": 14}, {\"tier\": \"standard\", \"loans\": 31}]"
+        },
+        {
+          "role": "assistant",
+          "content": "{\"verdict\": \"correct\", \"issues\": [], \"explanation\": \"Each loan joins to exactly one member, so counting joined rows per tier counts loans per tier.\", \"revised_sql\": null, \"confidence\": 0.9}"
+        },
+        {
+          "role": "user",
+          "content": "Schema:\nCREATE TABLE members (member_id VARCHAR PRIMARY KEY, name VARCHAR, tier VARCHAR);\nCREATE TABLE books (book_id VARCHAR PRIMARY KEY, title VARCHAR, genre VARCHAR);\nCREATE TABLE loans (loan_id VARCHAR PRIMARY KEY, member_id VARCHAR REFERENCES members(member_id),\n                    book_id VARCHAR REFERENCES books(book_id), loan_date DATE, returned BOOLEAN);\n\nQuestion: What are the 3 most borrowed books?\n\nSQL:\nSELECT b.title, COUNT(*) AS loans FROM loans l JOIN books b ON l.book_id = b.book_id GROUP BY b.title ORDER BY loans DESC;\n\nResult:\n[{\"title\": \"Dune\", \"loans\": 9}, {\"title\": \"Emma\", \"loans\": 7}, {\"title\": \"Ulysses\", \"loans\": 6}, {\"title\": \"Beloved\", \"loans\": 4}]"
+        },
+        {
+          "role": "assistant",
+          "content": "{\"verdict\": \"incorrect\", \"issues\": [{\"description\": \"The question asks for the top 3 books but the query returns every book.\", \"evidence\": \"There is no LIMIT 3; the result has 4 rows.\"}], \"explanation\": \"Ranking is right but the result is not restricted to three books.\", \"revised_sql\": \"SELECT b.title, COUNT(*) AS loans FROM loans l JOIN books b ON l.book_id = b.book_id GROUP BY b.title ORDER BY loans DESC LIMIT 3;\", \"confidence\": 0.95}"
+        },
+        {
+          "role": "user",
+          "content": "Schema:\nCREATE TABLE customers (\n    customer_id VARCHAR PRIMARY KEY,\n    customer_name VARCHAR NOT NULL,\n    segment VARCHAR NOT NULL,\n    region VARCHAR NOT NULL\n);\n\nCREATE TABLE products (\n    product_id VARCHAR PRIMARY KEY,\n    product_name VARCHAR NOT NULL,\n    category VARCHAR NOT NULL\n);\n\nCREATE TABLE orders (\n    order_id VARCHAR PRIMARY KEY,\n    customer_id VARCHAR NOT NULL,\n    order_date DATE NOT NULL,\n    status VARCHAR NOT NULL,\n    sales_channel VARCHAR NOT NULL,\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id)\n);\n\nCREATE TABLE order_discounts (\n    discount_id VARCHAR PRIMARY KEY,\n    order_id VARCHAR NOT NULL,\n    discount_code VARCHAR NOT NULL,\n    discount_amount DECIMAL(10, 2) NOT NULL,\n    FOREIGN KEY (order_id) REFERENCES orders(order_id)\n);\n\nCREATE TABLE order_items (\n    order_id VARCHAR NOT NULL,\n    customer_id VARCHAR NOT NULL,\n    product_id VARCHAR NOT NULL,\n    quantity INTEGER NOT NULL,\n    unit_price DECIMAL(10, 2) NOT NULL,\n    PRIMARY KEY (order_id, product_id),\n    FOREIGN KEY (order_id) REFERENCES orders(order_id),\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id),\n    FOREIGN KEY (product_id) REFERENCES products(product_id)\n);\n\nQuestion: What is the total item revenue of completed orders that used at least one discount, by sales channel?\n\nYour plan:\n1. Identify the relevant tables: `orders`, `order_items`, and `order_discounts`.\n2. Filter `orders` to include only those with a completed status (e.g., `status = 'completed'` or equivalent casing) and that have at least one entry in `order_discounts`.\n3. Join the filtered `orders` with `order_items` on `order_id` to access line item quantities and prices.\n4. Group the result by `sales_channel` and aggregate total item revenue using `SUM(quantity * unit_price)`.\n5. Validate string values for `status` in `orders` and ensure accurate calculation without duplicate join inflation.\n\nYour tool calls:\n1. run_sql({\"query\": \"SELECT DISTINCT status FROM orders;\"}) -> {\"columns\": [\"status\"], \"rows\": [{\"status\": \"completed\"}, {\"status\": \"cancelled\"}], \"row_count\": 2, \"truncated\": false}\n2. run_sql({\"query\": \"SELECT DISTINCT sales_channel FROM orders;\"}) -> {\"columns\": [\"sales_channel\"], \"rows\": [{\"sales_channel\": \"online\"}, {\"sales_channel\": \"partner\"}, {\"sales_channel\": \"retail\"}], \"row_count\": 3, \"truncated\": false}\n3. run_sql({\"query\": \"SELECT order_id, count(*) FROM order_discounts GROUP BY order_id HAVING count(*) > 1 LIMIT 10;\"}) -> {\"columns\": [\"order_id\", \"count_star()\"], \"rows\": [{\"order_id\": \"O1001\", \"count_star()\": 2}], \"row_count\": 1, \"truncated\": false}\n4. run_sql({\"query\": \"SELECT * FROM order_items LIMIT 5;\"}) -> {\"columns\": [\"order_id\", \"customer_id\", \"product_id\", \"quantity\", \"unit_price\"], \"rows\": [{\"order_id\": \"O1001\", \"customer_id\": \"C001\", \"product_id\": \"P001\", \"quantity\": 2, \"unit_price\": 10.0}, {\"order_id\": \"O1001\", \"customer_id\": \"C001\", \"product_id\": \"P002\", \"quantity\": 1, \"unit_price\": 20.0}, {\"order_id\": \"O1002\", \"customer_id\": \"C001\", \"product_id\": \"P001\", \"quantity\": 1, \"unit_price\": 10.0}, {\"order_id\": \"O1003\", \"customer_id\": \"C002\", \"product_id\": \"P002\", \"quantity\": 3, \"unit_price\": 20.0}, {\"order_id\": \"O1004\", \"customer_id\": \"C003\", \"product_id\": \"P003\", \"quantity\": 1, \"unit_price\": 50...(truncated)\n5. run_sql({\"query\": \"SELECT * FROM order_discounts LIMIT 5;\"}) -> {\"columns\": [\"discount_id\", \"order_id\", \"discount_code\", \"discount_amount\"], \"rows\": [{\"discount_id\": \"D001\", \"order_id\": \"O1001\", \"discount_code\": \"WELCOME\", \"discount_amount\": 5.0}, {\"discount_id\": \"D002\", \"order_id\": \"O1001\", \"discount_code\": \"BUNDLE\", \"discount_amount\": 2.0}, {\"discount_id\": \"D003\", \"order_id\": \"O1005\", \"discount_code\": \"LOYALTY\", \"discount_amount\": 10.0}, {\"discount_id\": \"D004\", \"order_id\": \"O1006\", \"discount_code\": \"PARTNER\", \"discount_amount\": 4.0}], \"row_count\": 4, \"truncated\": false}\n6. run_sql({\"query\": \"SELECT \\n    o.sales_channel,\\n    SUM(oi.quantity * oi.unit_price) AS total_item_revenue\\nFROM orders o\\nJOIN order_items oi ON o.order_id = oi.order_id\\nWHERE o.status = 'completed'\\n  AND EXISTS (\\n      SELECT 1 \\n      FROM order_discounts od \\n      WHERE od.order_id = o.order_id\\n  )\\nGROUP BY o.sales_channel\\nORDER BY o.sales_channel;\"}) -> {\"columns\": [\"sales_channel\", \"total_item_revenue\"], \"rows\": [{\"sales_channel\": \"online\", \"total_item_revenue\": 40.0}, {\"sales_channel\": \"partner\", \"total_item_revenue\": 40.0}, {\"sales_channel\": \"retail\", \"total_item_revenue\": 100.0}], \"row_count\": 3, \"truncated\": false}\n7. run_sql({\"query\": \"SELECT \\n    o.order_id,\\n    o.sales_channel,\\n    o.status,\\n    COUNT(DISTINCT od.discount_id) AS num_discounts,\\n    SUM(oi.quantity * oi.unit_price) AS item_revenue\\nFROM orders o\\nLEFT JOIN order_discounts od ON o.order_id = od.order_id\\nLEFT JOIN order_items oi ON o.order_id = oi.order_id\\nGROUP BY o.order_id, o.sales_channel, o.status\\nORDER BY o.order_id;\"}) -> {\"columns\": [\"order_id\", \"sales_channel\", \"status\", \"num_discounts\", \"item_revenue\"], \"rows\": [{\"order_id\": \"O1001\", \"sales_channel\": \"online\", \"status\": \"completed\", \"num_discounts\": 2, \"item_revenue\": 80.0}, {\"order_id\": \"O1002\", \"sales_channel\": \"online\", \"status\": \"completed\", \"num_discounts\": 0, \"item_revenue\": 10.0}, {\"order_id\": \"O1003\", \"sales_channel\": \"retail\", \"status\": \"completed\", \"num_discounts\": 0, \"item_revenue\": 60.0}, {\"order_id\": \"O1004\", \"sales_channel\": \"online\", \"status\": \"cancelled\", \"num_discounts\": 0, \"item_revenue\": 50.0}, {\"order_id\": \"O1005\", \"sales_channel\": \"retai...(truncated)\n8. run_sql({\"query\": \"SELECT * FROM orders;\"}) -> {\"columns\": [\"order_id\", \"customer_id\", \"order_date\", \"status\", \"sales_channel\"], \"rows\": [{\"order_id\": \"O1001\", \"customer_id\": \"C001\", \"order_date\": \"2026-01-05\", \"status\": \"completed\", \"sales_channel\": \"online\"}, {\"order_id\": \"O1002\", \"customer_id\": \"C001\", \"order_date\": \"2026-01-10\", \"status\": \"completed\", \"sales_channel\": \"online\"}, {\"order_id\": \"O1003\", \"customer_id\": \"C002\", \"order_date\": \"2026-01-11\", \"status\": \"completed\", \"sales_channel\": \"retail\"}, {\"order_id\": \"O1004\", \"customer_id\": \"C003\", \"order_date\": \"2026-01-15\", \"status\": \"cancelled\", \"sales_channel\": \"online\"}, {\"order_id\": ...(truncated)\n9. run_sql({\"query\": \"SELECT order_id, product_id, quantity, unit_price, quantity * unit_price AS line_total FROM order_items;\"}) -> {\"columns\": [\"order_id\", \"product_id\", \"quantity\", \"unit_price\", \"line_total\"], \"rows\": [{\"order_id\": \"O1001\", \"product_id\": \"P001\", \"quantity\": 2, \"unit_price\": 10.0, \"line_total\": 20.0}, {\"order_id\": \"O1001\", \"product_id\": \"P002\", \"quantity\": 1, \"unit_price\": 20.0, \"line_total\": 20.0}, {\"order_id\": \"O1002\", \"product_id\": \"P001\", \"quantity\": 1, \"unit_price\": 10.0, \"line_total\": 10.0}, {\"order_id\": \"O1003\", \"product_id\": \"P002\", \"quantity\": 3, \"unit_price\": 20.0, \"line_total\": 60.0}, {\"order_id\": \"O1004\", \"product_id\": \"P003\", \"quantity\": 1, \"unit_price\": 50.0, \"line_total\": 50.0}, {\"order_id\"...(truncated)\n10. run_sql({\"query\": \"SELECT * FROM order_discounts;\"}) -> {\"columns\": [\"discount_id\", \"order_id\", \"discount_code\", \"discount_amount\"], \"rows\": [{\"discount_id\": \"D001\", \"order_id\": \"O1001\", \"discount_code\": \"WELCOME\", \"discount_amount\": 5.0}, {\"discount_id\": \"D002\", \"order_id\": \"O1001\", \"discount_code\": \"BUNDLE\", \"discount_amount\": 2.0}, {\"discount_id\": \"D003\", \"order_id\": \"O1005\", \"discount_code\": \"LOYALTY\", \"discount_amount\": 10.0}, {\"discount_id\": \"D004\", \"order_id\": \"O1006\", \"discount_code\": \"PARTNER\", \"discount_amount\": 4.0}], \"row_count\": 4, \"truncated\": false}\n\nYour reasoning: 1. Filtered the `orders` table for completed orders (`status = 'completed'`) that have at least one discount using a subquery/EXISTS clause on `order_discounts` (this avoids inflating line item counts for orders with multiple discount entries, such as order O1001 which has two discounts).\n2. Joined with `order_items` to calculate total item revenue (`SUM(quantity * unit_price)`).\n3. Grouped by `sales_channel` to get the total revenue per channel:\n   - Online (Order O1001): 2 * 10 + 1 * 20 = $40.00\n   - Partner (Order O1006): 4 * 10 = $40.00\n   - Retail (Order O1005): 2 * 50 = $100.00\n\nYour final SQL:\nSELECT o.sales_channel, SUM(oi.quantity * oi.unit_price) AS total_item_revenue FROM orders o JOIN order_items oi ON o.order_id = oi.order_id WHERE o.status = 'completed' AND EXISTS (SELECT 1 FROM order_discounts od WHERE od.order_id = o.order_id) GROUP BY o.sales_channel ORDER BY o.sales_channel;\n\nResult:\n[{\"sales_channel\": \"online\", \"total_item_revenue\": 40.0}, {\"sales_channel\": \"partner\", \"total_item_revenue\": 40.0}, {\"sales_channel\": \"retail\", \"total_item_revenue\": 100.0}]\n\nReview your own analysis above as a strict reviewer."
+        }
+      ],
+      "response": {
+        "role": "assistant",
+        "content": "{\"verdict\": \"correct\", \"issues\": [], \"explanation\": \"The query accurately filters for completed orders with at least one discount using an EXISTS clause to avoid join duplication from multiple discounts, calculates total item revenue from order_items, and correctly groups by sales channel.\", \"revised_sql\": null, \"confidence\": 1.0}"
+      },
+      "prompt_tokens": 3922,
+      "completion_tokens": 71,
+      "cost_usd": 0.0013541,
+      "latency_ms": 3038.9,
+      "temperature": 0.0,
+      "error": null
+    }
+  ],
+  "totals": {
+    "llm_calls": 1,
+    "prompt_tokens": 3922,
+    "completion_tokens": 71,
+    "cost_usd": 0.001354,
+    "llm_latency_ms": 3038.9
+  }
+}

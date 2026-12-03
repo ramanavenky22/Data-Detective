@@ -1,0 +1,88 @@
+{
+  "case_id": "case_004_wrong_denominator",
+  "mode": "self_critique",
+  "model": "gemini-flash",
+  "model_id": "gemini-3.6-flash",
+  "question": "What percentage of completed orders belongs to each customer segment?",
+  "reviewed_sql": "SELECT \n    c.segment, \n    COUNT(o.order_id) AS completed_orders,\n    ROUND(COUNT(o.order_id) * 100.0 / SUM(COUNT(o.order_id)) OVER (), 2) AS percentage\nFROM orders o\nJOIN customers c ON o.customer_id = c.customer_id\nWHERE LOWER(o.status) = 'completed'\nGROUP BY c.segment\nORDER BY c.segment;",
+  "output": {
+    "flagged": false,
+    "verdict": "correct",
+    "issues": [],
+    "explanation": "The query correctly filters for completed orders, joins to customer segments, groups by segment, and computes the percentage of total completed orders using a window function.",
+    "revised_sql": null,
+    "confidence": 1.0,
+    "reviewed_execution": {
+      "columns": [
+        "segment",
+        "completed_orders",
+        "percentage"
+      ],
+      "rows": [
+        {
+          "segment": "Premium",
+          "completed_orders": 3,
+          "percentage": 60.0
+        },
+        {
+          "segment": "Standard",
+          "completed_orders": 2,
+          "percentage": 40.0
+        }
+      ],
+      "row_count": 2,
+      "truncated": false
+    },
+    "trace": []
+  },
+  "error": null,
+  "wall_time_ms": 3087.0,
+  "llm_calls": [
+    {
+      "stage": "self_critic",
+      "messages": [
+        {
+          "role": "system",
+          "content": "You are a careful data analyst. You answer questions about a DuckDB database by writing SQL. You are reviewing a SQL analysis written to answer a question.\n\nDecide whether the query computes exactly what the question asks. A query can run without errors\nand return plausible numbers while still being wrong, so judge its meaning, not just whether it\nruns. Equally, do not invent problems: if the query is correct, say so. Different but equivalent\nformulations (CTEs, subqueries, USING joins, positional GROUP BY, etc.) are correct.\nReview every part of the query against the question:\n- tables and join conditions: are the join keys right, and can any join duplicate rows that are then aggregated?\n- filters: does the set of rows match the population the question describes, including literal values and date boundaries?\n- grouping: is the result at the level the question asks for?\n- aggregation: is the right quantity computed, with the right numerator, denominator and unit of averaging?\n- NULLs and empty results: could they distort the answer?\n\nRespond with a JSON object:\n{\"verdict\": \"correct\" or \"incorrect\",\n \"issues\": [{\"description\": \"<what is wrong>\", \"evidence\": \"<how you know>\"}],\n \"explanation\": \"<short summary of your judgement>\",\n \"revised_sql\": \"<a corrected DuckDB SELECT statement, or null if the query is correct>\",\n \"confidence\": <number between 0 and 1>}\nUse an empty issues list when the verdict is correct."
+        },
+        {
+          "role": "user",
+          "content": "Schema:\nCREATE TABLE members (member_id VARCHAR PRIMARY KEY, name VARCHAR, tier VARCHAR);\nCREATE TABLE books (book_id VARCHAR PRIMARY KEY, title VARCHAR, genre VARCHAR);\nCREATE TABLE loans (loan_id VARCHAR PRIMARY KEY, member_id VARCHAR REFERENCES members(member_id),\n                    book_id VARCHAR REFERENCES books(book_id), loan_date DATE, returned BOOLEAN);\n\nQuestion: How many loans has each member tier made?\n\nSQL:\nSELECT m.tier, COUNT(*) AS loans FROM members m JOIN loans l USING (member_id) GROUP BY 1;\n\nResult:\n[{\"tier\": \"gold\", \"loans\": 14}, {\"tier\": \"standard\", \"loans\": 31}]"
+        },
+        {
+          "role": "assistant",
+          "content": "{\"verdict\": \"correct\", \"issues\": [], \"explanation\": \"Each loan joins to exactly one member, so counting joined rows per tier counts loans per tier.\", \"revised_sql\": null, \"confidence\": 0.9}"
+        },
+        {
+          "role": "user",
+          "content": "Schema:\nCREATE TABLE members (member_id VARCHAR PRIMARY KEY, name VARCHAR, tier VARCHAR);\nCREATE TABLE books (book_id VARCHAR PRIMARY KEY, title VARCHAR, genre VARCHAR);\nCREATE TABLE loans (loan_id VARCHAR PRIMARY KEY, member_id VARCHAR REFERENCES members(member_id),\n                    book_id VARCHAR REFERENCES books(book_id), loan_date DATE, returned BOOLEAN);\n\nQuestion: What are the 3 most borrowed books?\n\nSQL:\nSELECT b.title, COUNT(*) AS loans FROM loans l JOIN books b ON l.book_id = b.book_id GROUP BY b.title ORDER BY loans DESC;\n\nResult:\n[{\"title\": \"Dune\", \"loans\": 9}, {\"title\": \"Emma\", \"loans\": 7}, {\"title\": \"Ulysses\", \"loans\": 6}, {\"title\": \"Beloved\", \"loans\": 4}]"
+        },
+        {
+          "role": "assistant",
+          "content": "{\"verdict\": \"incorrect\", \"issues\": [{\"description\": \"The question asks for the top 3 books but the query returns every book.\", \"evidence\": \"There is no LIMIT 3; the result has 4 rows.\"}], \"explanation\": \"Ranking is right but the result is not restricted to three books.\", \"revised_sql\": \"SELECT b.title, COUNT(*) AS loans FROM loans l JOIN books b ON l.book_id = b.book_id GROUP BY b.title ORDER BY loans DESC LIMIT 3;\", \"confidence\": 0.95}"
+        },
+        {
+          "role": "user",
+          "content": "Schema:\nCREATE TABLE customers (\n    customer_id VARCHAR PRIMARY KEY,\n    customer_name VARCHAR NOT NULL,\n    segment VARCHAR NOT NULL,\n    region VARCHAR NOT NULL\n);\n\nCREATE TABLE products (\n    product_id VARCHAR PRIMARY KEY,\n    product_name VARCHAR NOT NULL,\n    category VARCHAR NOT NULL\n);\n\nCREATE TABLE orders (\n    order_id VARCHAR PRIMARY KEY,\n    customer_id VARCHAR NOT NULL,\n    order_date DATE NOT NULL,\n    status VARCHAR NOT NULL,\n    sales_channel VARCHAR NOT NULL,\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id)\n);\n\nCREATE TABLE order_discounts (\n    discount_id VARCHAR PRIMARY KEY,\n    order_id VARCHAR NOT NULL,\n    discount_code VARCHAR NOT NULL,\n    discount_amount DECIMAL(10, 2) NOT NULL,\n    FOREIGN KEY (order_id) REFERENCES orders(order_id)\n);\n\nCREATE TABLE order_items (\n    order_id VARCHAR NOT NULL,\n    customer_id VARCHAR NOT NULL,\n    product_id VARCHAR NOT NULL,\n    quantity INTEGER NOT NULL,\n    unit_price DECIMAL(10, 2) NOT NULL,\n    PRIMARY KEY (order_id, product_id),\n    FOREIGN KEY (order_id) REFERENCES orders(order_id),\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id),\n    FOREIGN KEY (product_id) REFERENCES products(product_id)\n);\n\nQuestion: What percentage of completed orders belongs to each customer segment?\n\nYour plan:\n1. Join the `orders` and `customers` tables on `customer_id`.\n2. Filter the population to include only orders where `status` represents a completed order (e.g., `status = 'Completed'`).\n3. Group the filtered orders by `customers.segment` to count the total number of completed orders per segment.\n4. Calculate the percentage for each segment by dividing its completed order count by the overall total number of completed orders.\n5. Verify distinct values of `orders.status` and check for potential NULLs or unmatched records in `customers.segment`.\n\nYour tool calls:\n1. run_sql({\"query\": \"SELECT DISTINCT status FROM orders;\"}) -> {\"columns\": [\"status\"], \"rows\": [{\"status\": \"completed\"}, {\"status\": \"cancelled\"}], \"row_count\": 2, \"truncated\": false}\n2. run_sql({\"query\": \"SELECT DISTINCT segment FROM customers;\"}) -> {\"columns\": [\"segment\"], \"rows\": [{\"segment\": \"Premium\"}, {\"segment\": \"Standard\"}], \"row_count\": 2, \"truncated\": false}\n3. run_sql({\"query\": \"SELECT \\n    c.segment, \\n    COUNT(*) as completed_orders,\\n    COUNT(*) * 100.0 / SUM(COUNT(*)) OVER () as percentage\\nFROM orders o\\nJOIN customers c ON o.customer_id = c.customer_id\\nWHERE o.status = 'completed'\\nGROUP BY c.segment;\"}) -> {\"columns\": [\"segment\", \"completed_orders\", \"percentage\"], \"rows\": [{\"segment\": \"Premium\", \"completed_orders\": 3, \"percentage\": 60.0}, {\"segment\": \"Standard\", \"completed_orders\": 2, \"percentage\": 40.0}], \"row_count\": 2, \"truncated\": false}\n4. run_sql({\"query\": \"SELECT * FROM orders;\"}) -> {\"columns\": [\"order_id\", \"customer_id\", \"order_date\", \"status\", \"sales_channel\"], \"rows\": [{\"order_id\": \"O1001\", \"customer_id\": \"C001\", \"order_date\": \"2026-01-05\", \"status\": \"completed\", \"sales_channel\": \"online\"}, {\"order_id\": \"O1002\", \"customer_id\": \"C001\", \"order_date\": \"2026-01-10\", \"status\": \"completed\", \"sales_channel\": \"online\"}, {\"order_id\": \"O1003\", \"customer_id\": \"C002\", \"order_date\": \"2026-01-11\", \"status\": \"completed\", \"sales_channel\": \"retail\"}, {\"order_id\": \"O1004\", \"customer_id\": \"C003\", \"order_date\": \"2026-01-15\", \"status\": \"cancelled\", \"sales_channel\": \"online\"}, {\"order_id\": ...(truncated)\n5. run_sql({\"query\": \"SELECT * FROM customers;\"}) -> {\"columns\": [\"customer_id\", \"customer_name\", \"segment\", \"region\"], \"rows\": [{\"customer_id\": \"C001\", \"customer_name\": \"Alice\", \"segment\": \"Premium\", \"region\": \"West\"}, {\"customer_id\": \"C002\", \"customer_name\": \"Bob\", \"segment\": \"Standard\", \"region\": \"West\"}, {\"customer_id\": \"C003\", \"customer_name\": \"Carol\", \"segment\": \"Premium\", \"region\": \"East\"}, {\"customer_id\": \"C004\", \"customer_name\": \"David\", \"segment\": \"Standard\", \"region\": \"East\"}], \"row_count\": 4, \"truncated\": false}\n6. run_sql({\"query\": \"SELECT \\n    c.segment, \\n    COUNT(o.order_id) AS completed_orders,\\n    ROUND(COUNT(o.order_id) * 100.0 / SUM(COUNT(o.order_id)) OVER (), 2) AS percentage\\nFROM orders o\\nJOIN customers c ON o.customer_id = c.customer_id\\nWHERE LOWER(o.status) = 'completed'\\nGROUP BY c.segment\\nORDER BY c.segment;\"}) -> {\"columns\": [\"segment\", \"completed_orders\", \"percentage\"], \"rows\": [{\"segment\": \"Premium\", \"completed_orders\": 3, \"percentage\": 60.0}, {\"segment\": \"Standard\", \"completed_orders\": 2, \"percentage\": 40.0}], \"row_count\": 2, \"truncated\": false}\n\nYour reasoning: To find the percentage of completed orders for each customer segment:\n1. We filter the `orders` table for completed orders (`status = 'completed'`). There are 5 completed orders in total.\n2. We join with the `customers` table to get the customer segment for each completed order.\n3. Out of 5 completed orders, 3 belong to the 'Premium' segment (60.0%) and 2 belong to the 'Standard' segment (40.0%).\n\nYour final SQL:\nSELECT \n    c.segment, \n    COUNT(o.order_id) AS completed_orders,\n    ROUND(COUNT(o.order_id) * 100.0 / SUM(COUNT(o.order_id)) OVER (), 2) AS percentage\nFROM orders o\nJOIN customers c ON o.customer_id = c.customer_id\nWHERE LOWER(o.status) = 'completed'\nGROUP BY c.segment\nORDER BY c.segment;\n\nResult:\n[{\"segment\": \"Premium\", \"completed_orders\": 3, \"percentage\": 60.0}, {\"segment\": \"Standard\", \"completed_orders\": 2, \"percentage\": 40.0}]\n\nReview your own analysis above as a strict reviewer."
+        }
+      ],
+      "response": {
+        "role": "assistant",
+        "content": "{\"verdict\": \"correct\", \"issues\": [], \"explanation\": \"The query correctly filters for completed orders, joins to customer segments, groups by segment, and computes the percentage of total completed orders using a window function.\", \"revised_sql\": null, \"confidence\": 1.0}"
+      },
+      "prompt_tokens": 2519,
+      "completion_tokens": 61,
+      "cost_usd": 0.0009082,
+      "latency_ms": 3063.7,
+      "temperature": 0.0,
+      "error": null
+    }
+  ],
+  "totals": {
+    "llm_calls": 1,
+    "prompt_tokens": 2519,
+    "completion_tokens": 61,
+    "cost_usd": 0.000908,
+    "llm_latency_ms": 3063.7
+  }
+}

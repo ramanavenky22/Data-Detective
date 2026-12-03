@@ -1,0 +1,78 @@
+{
+  "case_id": "case_012_wrong_denominator_share",
+  "mode": "self_critique",
+  "model": "qwen2.5-coder-7b",
+  "model_id": "qwen2.5-coder:7b",
+  "question": "What share of completed orders were placed through the online channel?",
+  "reviewed_sql": "SELECT (CAST(online_completed_orders AS DECIMAL) / total_completed_orders) * 100 AS online_order_share FROM ( SELECT COUNT(*) AS total_completed_orders FROM orders WHERE status = 'completed' ) AS completed_orders CROSS JOIN ( SELECT COUNT(*) AS online_completed_orders FROM orders WHERE status = 'completed' AND sales_channel = 'online' ) AS online_orders;",
+  "output": {
+    "flagged": false,
+    "verdict": "correct",
+    "issues": [],
+    "explanation": "The query correctly calculates the share of completed orders placed through the online channel by dividing the number of online orders by the total number of completed orders and multiplying by 100.",
+    "revised_sql": null,
+    "confidence": 1.0,
+    "reviewed_execution": {
+      "columns": [
+        "online_order_share"
+      ],
+      "rows": [
+        {
+          "online_order_share": 40.0
+        }
+      ],
+      "row_count": 1,
+      "truncated": false
+    },
+    "trace": []
+  },
+  "error": null,
+  "wall_time_ms": 10285.9,
+  "llm_calls": [
+    {
+      "stage": "self_critic",
+      "messages": [
+        {
+          "role": "system",
+          "content": "You are a careful data analyst. You answer questions about a DuckDB database by writing SQL. You are reviewing a SQL analysis written to answer a question.\n\nDecide whether the query computes exactly what the question asks. A query can run without errors\nand return plausible numbers while still being wrong, so judge its meaning, not just whether it\nruns. Equally, do not invent problems: if the query is correct, say so. Different but equivalent\nformulations (CTEs, subqueries, USING joins, positional GROUP BY, etc.) are correct.\nReview every part of the query against the question:\n- tables and join conditions: are the join keys right, and can any join duplicate rows that are then aggregated?\n- filters: does the set of rows match the population the question describes, including literal values and date boundaries?\n- grouping: is the result at the level the question asks for?\n- aggregation: is the right quantity computed, with the right numerator, denominator and unit of averaging?\n- NULLs and empty results: could they distort the answer?\n\nRespond with a JSON object:\n{\"verdict\": \"correct\" or \"incorrect\",\n \"issues\": [{\"description\": \"<what is wrong>\", \"evidence\": \"<how you know>\"}],\n \"explanation\": \"<short summary of your judgement>\",\n \"revised_sql\": \"<a corrected DuckDB SELECT statement, or null if the query is correct>\",\n \"confidence\": <number between 0 and 1>}\nUse an empty issues list when the verdict is correct."
+        },
+        {
+          "role": "user",
+          "content": "Schema:\nCREATE TABLE members (member_id VARCHAR PRIMARY KEY, name VARCHAR, tier VARCHAR);\nCREATE TABLE books (book_id VARCHAR PRIMARY KEY, title VARCHAR, genre VARCHAR);\nCREATE TABLE loans (loan_id VARCHAR PRIMARY KEY, member_id VARCHAR REFERENCES members(member_id),\n                    book_id VARCHAR REFERENCES books(book_id), loan_date DATE, returned BOOLEAN);\n\nQuestion: How many loans has each member tier made?\n\nSQL:\nSELECT m.tier, COUNT(*) AS loans FROM members m JOIN loans l USING (member_id) GROUP BY 1;\n\nResult:\n[{\"tier\": \"gold\", \"loans\": 14}, {\"tier\": \"standard\", \"loans\": 31}]"
+        },
+        {
+          "role": "assistant",
+          "content": "{\"verdict\": \"correct\", \"issues\": [], \"explanation\": \"Each loan joins to exactly one member, so counting joined rows per tier counts loans per tier.\", \"revised_sql\": null, \"confidence\": 0.9}"
+        },
+        {
+          "role": "user",
+          "content": "Schema:\nCREATE TABLE members (member_id VARCHAR PRIMARY KEY, name VARCHAR, tier VARCHAR);\nCREATE TABLE books (book_id VARCHAR PRIMARY KEY, title VARCHAR, genre VARCHAR);\nCREATE TABLE loans (loan_id VARCHAR PRIMARY KEY, member_id VARCHAR REFERENCES members(member_id),\n                    book_id VARCHAR REFERENCES books(book_id), loan_date DATE, returned BOOLEAN);\n\nQuestion: What are the 3 most borrowed books?\n\nSQL:\nSELECT b.title, COUNT(*) AS loans FROM loans l JOIN books b ON l.book_id = b.book_id GROUP BY b.title ORDER BY loans DESC;\n\nResult:\n[{\"title\": \"Dune\", \"loans\": 9}, {\"title\": \"Emma\", \"loans\": 7}, {\"title\": \"Ulysses\", \"loans\": 6}, {\"title\": \"Beloved\", \"loans\": 4}]"
+        },
+        {
+          "role": "assistant",
+          "content": "{\"verdict\": \"incorrect\", \"issues\": [{\"description\": \"The question asks for the top 3 books but the query returns every book.\", \"evidence\": \"There is no LIMIT 3; the result has 4 rows.\"}], \"explanation\": \"Ranking is right but the result is not restricted to three books.\", \"revised_sql\": \"SELECT b.title, COUNT(*) AS loans FROM loans l JOIN books b ON l.book_id = b.book_id GROUP BY b.title ORDER BY loans DESC LIMIT 3;\", \"confidence\": 0.95}"
+        },
+        {
+          "role": "user",
+          "content": "Schema:\nCREATE TABLE customers (\n    customer_id VARCHAR PRIMARY KEY,\n    customer_name VARCHAR NOT NULL,\n    segment VARCHAR NOT NULL,\n    region VARCHAR NOT NULL\n);\n\nCREATE TABLE products (\n    product_id VARCHAR PRIMARY KEY,\n    product_name VARCHAR NOT NULL,\n    category VARCHAR NOT NULL\n);\n\nCREATE TABLE orders (\n    order_id VARCHAR PRIMARY KEY,\n    customer_id VARCHAR NOT NULL,\n    order_date DATE NOT NULL,\n    status VARCHAR NOT NULL,\n    sales_channel VARCHAR NOT NULL,\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id)\n);\n\nCREATE TABLE order_discounts (\n    discount_id VARCHAR PRIMARY KEY,\n    order_id VARCHAR NOT NULL,\n    discount_code VARCHAR NOT NULL,\n    discount_amount DECIMAL(10, 2) NOT NULL,\n    FOREIGN KEY (order_id) REFERENCES orders(order_id)\n);\n\nCREATE TABLE order_items (\n    order_id VARCHAR NOT NULL,\n    customer_id VARCHAR NOT NULL,\n    product_id VARCHAR NOT NULL,\n    quantity INTEGER NOT NULL,\n    unit_price DECIMAL(10, 2) NOT NULL,\n    PRIMARY KEY (order_id, product_id),\n    FOREIGN KEY (order_id) REFERENCES orders(order_id),\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id),\n    FOREIGN KEY (product_id) REFERENCES products(product_id)\n);\n\nQuestion: What share of completed orders were placed through the online channel?\n\nYour plan:\n1. Identify the relevant tables: 'orders' and 'customers'.\n2. Determine the population: all completed orders.\n3. Filter the population to include only those with a sales_channel of 'Online'.\n4. Calculate the total number of completed orders.\n5. Calculate the number of completed orders placed through the online channel.\n6. Compute the share by dividing the number of online orders by the total number of completed orders and multiplying by 100.\n7. Check for any potential issues in the data, such as missing values or incorrect sales_channel entries.\n\nYour tool calls:\n1. inspect_table({\"table_name\": \"orders\"}) -> {\"table\": \"orders\", \"row_count\": 6, \"columns\": {\"order_id\": {\"distinct\": 6, \"nulls\": 0}, \"customer_id\": {\"distinct\": 4, \"nulls\": 0}, \"order_date\": {\"distinct\": 6, \"nulls\": 0}, \"status\": {\"distinct\": 2, \"nulls\": 0}, \"sales_channel\": {\"distinct\": 3, \"nulls\": 0}}, \"sample_rows\": [{\"order_id\": \"O1001\", \"customer_id\": \"C001\", \"order_date\": \"2026-01-05\", \"status\": \"completed\", \"sales_channel\": \"online\"}, {\"order_id\": \"O1002\", \"customer_id\": \"C001\", \"order_date\": \"2026-01-10\", \"status\": \"completed\", \"sales_channel\": \"online\"}, {\"order_id\": \"O1003\", \"customer_id\": \"C002\", \"order_date\": \"2026-01-11\", \"...(truncated)\n2. run_sql({\"query\": \"SELECT COUNT(*) AS total_completed_orders FROM orders WHERE status = 'completed';\"}) -> {\"columns\": [\"total_completed_orders\"], \"rows\": [{\"total_completed_orders\": 5}], \"row_count\": 1, \"truncated\": false}\n3. run_sql({\"query\": \"SELECT COUNT(*) AS online_completed_orders FROM orders WHERE status = 'completed' AND sales_channel = 'online';\"}) -> {\"columns\": [\"online_completed_orders\"], \"rows\": [{\"online_completed_orders\": 2}], \"row_count\": 1, \"truncated\": false}\n\nYour reasoning: The query calculates the share of completed orders placed through the online channel by dividing the number of online orders by the total number of completed orders and multiplying by 100.\n\nYour final SQL:\nSELECT (CAST(online_completed_orders AS DECIMAL) / total_completed_orders) * 100 AS online_order_share FROM ( SELECT COUNT(*) AS total_completed_orders FROM orders WHERE status = 'completed' ) AS completed_orders CROSS JOIN ( SELECT COUNT(*) AS online_completed_orders FROM orders WHERE status = 'completed' AND sales_channel = 'online' ) AS online_orders;\n\nResult:\n[{\"online_order_share\": 40.0}]\n\nReview your own analysis above as a strict reviewer."
+        }
+      ],
+      "response": {
+        "role": "assistant",
+        "content": "{\"verdict\": \"correct\", \"issues\": [], \"explanation\": \"The query correctly calculates the share of completed orders placed through the online channel by dividing the number of online orders by the total number of completed orders and multiplying by 100.\", \"revised_sql\": null, \"confidence\": 1.0}"
+      },
+      "prompt_tokens": 1733,
+      "completion_tokens": 68,
+      "cost_usd": 0.0,
+      "latency_ms": 10247.9,
+      "error": null
+    }
+  ],
+  "totals": {
+    "llm_calls": 1,
+    "prompt_tokens": 1733,
+    "completion_tokens": 68,
+    "cost_usd": 0.0,
+    "llm_latency_ms": 10247.9
+  }
+}
