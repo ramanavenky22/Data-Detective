@@ -1,0 +1,51 @@
+{
+  "case_id": "case_029_net_revenue_by_channel",
+  "question": "What was net revenue by sales channel for completed orders, where net revenue means gross item revenue minus each order's total recorded discounts exactly once?",
+  "error_type": "duplicate_aggregation",
+  "correct_sql": "WITH gross AS (SELECT o.order_id, o.sales_channel, SUM(oi.quantity * oi.unit_price) AS gross_revenue FROM orders o JOIN order_items oi USING (order_id) WHERE o.status = 'completed' GROUP BY o.order_id, o.sales_channel), discounts AS (SELECT d.order_id, SUM(d.discount_amount) AS discount_total FROM order_discounts d JOIN orders o USING (order_id) WHERE o.status = 'completed' GROUP BY d.order_id) SELECT g.sales_channel, SUM(g.gross_revenue - COALESCE(d.discount_total, 0)) AS net_revenue FROM gross g LEFT JOIN discounts d USING (order_id) GROUP BY g.sales_channel ORDER BY g.sales_channel;",
+  "buggy_sql": "SELECT o.sales_channel, SUM(oi.quantity * oi.unit_price - COALESCE(d.discount_amount, 0)) AS net_revenue FROM orders o JOIN order_items oi USING (order_id) LEFT JOIN order_discounts d USING (order_id) WHERE o.status = 'completed' GROUP BY o.sales_channel ORDER BY o.sales_channel;",
+  "expected_detection": true,
+  "expected_correct_result": [
+    {
+      "sales_channel": "online",
+      "net_revenue": 43.0
+    },
+    {
+      "sales_channel": "partner",
+      "net_revenue": 36.0
+    },
+    {
+      "sales_channel": "retail",
+      "net_revenue": 150.0
+    }
+  ],
+  "expected_buggy_result": [
+    {
+      "sales_channel": "online",
+      "net_revenue": 76.0
+    },
+    {
+      "sales_channel": "partner",
+      "net_revenue": 36.0
+    },
+    {
+      "sales_channel": "retail",
+      "net_revenue": 150.0
+    }
+  ],
+  "evidence_expectations": [
+    "Each order's recorded discount total is subtracted once from its gross item revenue.",
+    "The buggy line-level join repeats each O1001 discount across both item rows, raising online net revenue to 76.00."
+  ],
+  "verification_spec": {
+    "required_filters": [
+      {
+        "column": "status",
+        "value": "completed"
+      }
+    ],
+    "expected_group_by": [
+      "sales_channel"
+    ]
+  }
+}

@@ -1,0 +1,51 @@
+{
+  "case_id": "case_031_discount_rate_by_channel",
+  "question": "What percentage of completed gross revenue in each channel was recorded as discounts?",
+  "error_type": "wrong_denominator",
+  "correct_sql": "WITH gross AS (SELECT o.sales_channel, SUM(oi.quantity * oi.unit_price) AS gross_revenue FROM orders o JOIN order_items oi USING (order_id) WHERE o.status = 'completed' GROUP BY o.sales_channel), discounts AS (SELECT o.sales_channel, SUM(d.discount_amount) AS discount_total FROM orders o JOIN order_discounts d USING (order_id) WHERE o.status = 'completed' GROUP BY o.sales_channel) SELECT gross.sales_channel, ROUND(100.0 * COALESCE(discounts.discount_total, 0) / gross.gross_revenue, 2) AS discount_pct FROM gross LEFT JOIN discounts USING (sales_channel) ORDER BY gross.sales_channel;",
+  "buggy_sql": "SELECT o.sales_channel, ROUND(100.0 * SUM(d.discount_amount) / (SELECT SUM(oi2.quantity * oi2.unit_price) FROM orders o2 JOIN order_items oi2 USING (order_id) WHERE o2.status = 'completed'), 2) AS discount_pct FROM orders o JOIN order_discounts d USING (order_id) WHERE o.status = 'completed' GROUP BY o.sales_channel ORDER BY o.sales_channel;",
+  "expected_detection": true,
+  "expected_correct_result": [
+    {
+      "sales_channel": "online",
+      "discount_pct": 14.0
+    },
+    {
+      "sales_channel": "partner",
+      "discount_pct": 10.0
+    },
+    {
+      "sales_channel": "retail",
+      "discount_pct": 6.25
+    }
+  ],
+  "expected_buggy_result": [
+    {
+      "sales_channel": "online",
+      "discount_pct": 2.8
+    },
+    {
+      "sales_channel": "partner",
+      "discount_pct": 1.6
+    },
+    {
+      "sales_channel": "retail",
+      "discount_pct": 4.0
+    }
+  ],
+  "evidence_expectations": [
+    "Use each channel's gross completed revenue as its denominator.",
+    "The buggy query divides each channel's discounts by all completed revenue (250.00)."
+  ],
+  "verification_spec": {
+    "required_filters": [
+      {
+        "column": "status",
+        "value": "completed"
+      }
+    ],
+    "expected_group_by": [
+      "sales_channel"
+    ]
+  }
+}
