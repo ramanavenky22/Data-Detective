@@ -1,0 +1,496 @@
+{
+  "case_id": "case_011_filter_literal_case",
+  "mode": "tool_using",
+  "model": "nim-nemotron-lightning-30b",
+  "model_id": "nvidia/nemotron-3.5-lightning-30b-a3b",
+  "question": "What is the total revenue from completed orders for each sales channel?",
+  "output": {
+    "plan": [
+      "Step 1: Define the population of completed orders by filtering the `orders` table on `status`. Inspect distinct status values to confirm which codes represent completion (e.g., 'completed', 'delivered') and apply the appropriate WHERE clause.",
+      "Step 2: Join the filtered `orders` table with `order_items` on `order_id` to retrieve line-item data (quantity, unit_price) for all orders in the completed population.",
+      "Step 3: Calculate gross revenue per line item as `quantity * unit_price`. Per business definition, revenue is gross and before discounts, so discount columns (`order_discounts`) are intentionally excluded from the calculation.",
+      "Step 4: Group the resulting line items by `sales_channel` from the `orders` table, since the question requires revenue broken down by sales channel.",
+      "Step 5: Aggregate total revenue per sales channel using `SUM(quantity * unit_price)`. This produces one row per sales_channel with the total gross revenue from completed orders.",
+      "Step 6: Data quality checks before trusting results: verify the status filter captures all intended completed orders (check for archived/cancelled statuses that should be excluded); confirm `quantity` and `unit_price` have no NULLs or unexpected negatives (schema marks them NOT NULL); ensure no duplicate order_items per order (primary key is (order_id, product_id)); validate `sales_channel` is never NULL; and cross-check that discount amounts do not inadvertently factor into the revenue sum."
+    ],
+    "sql": "SELECT o.sales_channel, SUM(oi.quantity * oi.unit_price) AS total_revenue\nFROM orders o\nJOIN order_items oi ON o.order_id = oi.order_id\nWHERE o.status = 'completed'\nGROUP BY o.sales_channel",
+    "answer": "online: 50.0, partner: 40.0, retail: 160.0",
+    "reasoning": "The query filters orders to only those with status 'completed', then joins with order_items to calculate gross revenue (quantity * unit_price) per line item, and finally aggregates by sales_channel. This follows the business definition of revenue as gross item revenue before discounts, and excludes discount columns entirely. The WHERE clause uses 'completed' as the status code for completed orders based on the orders table inspection showing distinct statuses of 'completed' and 'cancelled'.",
+    "trace": [
+      {
+        "role": "executor",
+        "tool": "inspect_table",
+        "arguments": {
+          "table_name": "orders"
+        },
+        "result": {
+          "table": "orders",
+          "row_count": 6,
+          "columns": {
+            "order_id": {
+              "distinct": 6,
+              "nulls": 0
+            },
+            "customer_id": {
+              "distinct": 4,
+              "nulls": 0
+            },
+            "order_date": {
+              "distinct": 6,
+              "nulls": 0
+            },
+            "status": {
+              "distinct": 2,
+              "nulls": 0
+            },
+            "sales_channel": {
+              "distinct": 3,
+              "nulls": 0
+            }
+          },
+          "sample_rows": [
+            {
+              "order_id": "O1001",
+              "customer_id": "C001",
+              "order_date": "2026-01-05",
+              "status": "completed",
+              "sales_channel": "online"
+            },
+            {
+              "order_id": "O1002",
+              "customer_id": "C001",
+              "order_date": "2026-01-10",
+              "status": "completed",
+              "sales_channel": "online"
+            },
+            {
+              "order_id": "O1003",
+              "customer_id": "C002",
+              "order_date": "2026-01-11",
+              "status": "completed",
+              "sales_channel": "retail"
+            },
+            {
+              "order_id": "O1004",
+              "customer_id": "C003",
+              "order_date": "2026-01-15",
+              "status": "cancelled",
+              "sales_channel": "online"
+            },
+            {
+              "order_id": "O1005",
+              "customer_id": "C003",
+              "order_date": "2026-01-20",
+              "status": "completed",
+              "sales_channel": "retail"
+            }
+          ]
+        },
+        "latency_ms": 17.0
+      },
+      {
+        "role": "executor",
+        "tool": "inspect_table",
+        "arguments": {
+          "table_name": "order_items"
+        },
+        "result": {
+          "table": "order_items",
+          "row_count": 7,
+          "columns": {
+            "order_id": {
+              "distinct": 6,
+              "nulls": 0
+            },
+            "customer_id": {
+              "distinct": 4,
+              "nulls": 0
+            },
+            "product_id": {
+              "distinct": 3,
+              "nulls": 0
+            },
+            "quantity": {
+              "distinct": 4,
+              "nulls": 0
+            },
+            "unit_price": {
+              "distinct": 3,
+              "nulls": 0
+            }
+          },
+          "sample_rows": [
+            {
+              "order_id": "O1001",
+              "customer_id": "C001",
+              "product_id": "P001",
+              "quantity": 2,
+              "unit_price": 10.0
+            },
+            {
+              "order_id": "O1001",
+              "customer_id": "C001",
+              "product_id": "P002",
+              "quantity": 1,
+              "unit_price": 20.0
+            },
+            {
+              "order_id": "O1002",
+              "customer_id": "C001",
+              "product_id": "P001",
+              "quantity": 1,
+              "unit_price": 10.0
+            },
+            {
+              "order_id": "O1003",
+              "customer_id": "C002",
+              "product_id": "P002",
+              "quantity": 3,
+              "unit_price": 20.0
+            },
+            {
+              "order_id": "O1004",
+              "customer_id": "C003",
+              "product_id": "P003",
+              "quantity": 1,
+              "unit_price": 50.0
+            }
+          ]
+        },
+        "latency_ms": 9.8
+      },
+      {
+        "role": "executor",
+        "tool": "run_sql",
+        "arguments": {
+          "query": "SELECT o.sales_channel, SUM(oi.quantity * oi.unit_price) AS total_revenue\nFROM orders o\nJOIN order_items oi ON o.order_id = oi.order_id\nWHERE o.status = 'completed'\nGROUP BY o.sales_channel"
+        },
+        "result": {
+          "columns": [
+            "sales_channel",
+            "total_revenue"
+          ],
+          "rows": [
+            {
+              "sales_channel": "online",
+              "total_revenue": 50.0
+            },
+            {
+              "sales_channel": "partner",
+              "total_revenue": 40.0
+            },
+            {
+              "sales_channel": "retail",
+              "total_revenue": 160.0
+            }
+          ],
+          "row_count": 3,
+          "truncated": false
+        },
+        "latency_ms": 4.2
+      }
+    ],
+    "execution": {
+      "columns": [
+        "sales_channel",
+        "total_revenue"
+      ],
+      "rows": [
+        {
+          "sales_channel": "online",
+          "total_revenue": 50.0
+        },
+        {
+          "sales_channel": "retail",
+          "total_revenue": 160.0
+        },
+        {
+          "sales_channel": "partner",
+          "total_revenue": 40.0
+        }
+      ],
+      "row_count": 3,
+      "truncated": false
+    }
+  },
+  "error": null,
+  "wall_time_ms": 95937.9,
+  "llm_calls": [
+    {
+      "stage": "planner",
+      "messages": [
+        {
+          "role": "system",
+          "content": "You are a careful data analyst. You answer questions about a DuckDB database by writing SQL. Before any query is written, plan the analysis.\n\nWrite a short numbered plan (3-6 steps): which tables are needed and how they relate, which rows\nbelong in the population, the grouping level, the aggregation, and what you should check in the\ndata before trusting the final query. Do not write the final SQL.\n\nRespond with a JSON object: {\"plan\": [\"<step 1>\", \"<step 2>\", ...]}"
+        },
+        {
+          "role": "user",
+          "content": "Schema:\n-- Business definitions (shown to the LLM with the schema):\n-- * revenue = gross item revenue, SUM(order_items.quantity * order_items.unit_price), before discounts.\n-- * order_discounts lists discounts applied to an order; an order can have several.\n-- * a share or rate is a fraction between 0 and 1; a percentage is between 0 and 100.\n-- * money columns are in dollars unless the column name says otherwise (shipping_cost_cents is in cents).\n-- * an order can be split into several shipments; delivered_date is NULL while a shipment is in transit.\n-- * customer_profiles columns are NULL when the value was never recorded.\n\nCREATE TABLE customers (\n    customer_id VARCHAR PRIMARY KEY,\n    customer_name VARCHAR NOT NULL,\n    segment VARCHAR NOT NULL,\n    region VARCHAR NOT NULL\n);\n\nCREATE TABLE products (\n    product_id VARCHAR PRIMARY KEY,\n    product_name VARCHAR NOT NULL,\n    category VARCHAR NOT NULL\n);\n\nCREATE TABLE orders (\n    order_id VARCHAR PRIMARY KEY,\n    customer_id VARCHAR NOT NULL,\n    order_date DATE NOT NULL,\n    status VARCHAR NOT NULL,\n    sales_channel VARCHAR NOT NULL,\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id)\n);\n\nCREATE TABLE order_discounts (\n    discount_id VARCHAR PRIMARY KEY,\n    order_id VARCHAR NOT NULL,\n    discount_code VARCHAR NOT NULL,\n    discount_amount DECIMAL(10, 2) NOT NULL,\n    FOREIGN KEY (order_id) REFERENCES orders(order_id)\n);\n\nCREATE TABLE order_items (\n    order_id VARCHAR NOT NULL,\n    customer_id VARCHAR NOT NULL,\n    product_id VARCHAR NOT NULL,\n    quantity INTEGER NOT NULL,\n    unit_price DECIMAL(10, 2) NOT NULL,\n    PRIMARY KEY (order_id, product_id),\n    FOREIGN KEY (order_id) REFERENCES orders(order_id),\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id),\n    FOREIGN KEY (product_id) REFERENCES products(product_id)\n);\n\nCREATE TABLE shipments (\n    shipment_id VARCHAR PRIMARY KEY,\n    order_id VARCHAR NOT NULL,\n    carrier VARCHAR NOT NULL,\n    shipped_date DATE NOT NULL,\n    delivered_date DATE,\n    shipping_cost_cents INTEGER NOT NULL,\n    FOREIGN KEY (order_id) REFERENCES orders(order_id)\n);\n\nCREATE TABLE customer_profiles (\n    customer_id VARCHAR PRIMARY KEY,\n    signup_channel VARCHAR,\n    age INTEGER,\n    newsletter BOOLEAN NOT NULL,\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id)\n);\n\nQuestion: What is the total revenue from completed orders for each sales channel?"
+        }
+      ],
+      "response": {
+        "role": "assistant",
+        "content": "{\"plan\": [\"Step 1: Define the population of completed orders by filtering the `orders` table on `status`. Inspect distinct status values to confirm which codes represent completion (e.g., 'completed', 'delivered') and apply the appropriate WHERE clause.\", \"Step 2: Join the filtered `orders` table with `order_items` on `order_id` to retrieve line-item data (quantity, unit_price) for all orders in the completed population.\", \"Step 3: Calculate gross revenue per line item as `quantity * unit_price`. Per business definition, revenue is gross and before discounts, so discount columns (`order_discounts`) are intentionally excluded from the calculation.\", \"Step 4: Group the resulting line items by `sales_channel` from the `orders` table, since the question requires revenue broken down by sales channel.\", \"Step 5: Aggregate total revenue per sales channel using `SUM(quantity * unit_price)`. This produces one row per sales_channel with the total gross revenue from completed orders.\", \"Step 6: Data quality checks before trusting results: verify the status filter captures all intended completed orders (check for archived/cancelled statuses that should be excluded); confirm `quantity` and `unit_price` have no NULLs or unexpected negatives (schema marks them NOT NULL); ensure no duplicate order_items per order (primary key is (order_id, product_id)); validate `sales_channel` is never NULL; and cross-check that discount amounts do not inadvertently factor into the revenue sum.\"]}"
+      },
+      "prompt_tokens": 680,
+      "completion_tokens": 1387,
+      "cost_usd": 0.0,
+      "latency_ms": 11518.7,
+      "temperature": 0.0,
+      "error": null
+    },
+    {
+      "stage": "executor",
+      "messages": [
+        {
+          "role": "system",
+          "content": "You are a careful data analyst. You answer questions about a DuckDB database by writing SQL. You have tools to inspect the schema and data and to run read-only queries.\n\nFollow the plan. Inspect the data and run intermediate queries as needed, then run your final\nquery to see its result. When you are confident, call submit_answer with the final SQL, the\nanswer and your reasoning. Use the tools; do not guess values you can look up."
+        },
+        {
+          "role": "user",
+          "content": "Schema:\n-- Business definitions (shown to the LLM with the schema):\n-- * revenue = gross item revenue, SUM(order_items.quantity * order_items.unit_price), before discounts.\n-- * order_discounts lists discounts applied to an order; an order can have several.\n-- * a share or rate is a fraction between 0 and 1; a percentage is between 0 and 100.\n-- * money columns are in dollars unless the column name says otherwise (shipping_cost_cents is in cents).\n-- * an order can be split into several shipments; delivered_date is NULL while a shipment is in transit.\n-- * customer_profiles columns are NULL when the value was never recorded.\n\nCREATE TABLE customers (\n    customer_id VARCHAR PRIMARY KEY,\n    customer_name VARCHAR NOT NULL,\n    segment VARCHAR NOT NULL,\n    region VARCHAR NOT NULL\n);\n\nCREATE TABLE products (\n    product_id VARCHAR PRIMARY KEY,\n    product_name VARCHAR NOT NULL,\n    category VARCHAR NOT NULL\n);\n\nCREATE TABLE orders (\n    order_id VARCHAR PRIMARY KEY,\n    customer_id VARCHAR NOT NULL,\n    order_date DATE NOT NULL,\n    status VARCHAR NOT NULL,\n    sales_channel VARCHAR NOT NULL,\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id)\n);\n\nCREATE TABLE order_discounts (\n    discount_id VARCHAR PRIMARY KEY,\n    order_id VARCHAR NOT NULL,\n    discount_code VARCHAR NOT NULL,\n    discount_amount DECIMAL(10, 2) NOT NULL,\n    FOREIGN KEY (order_id) REFERENCES orders(order_id)\n);\n\nCREATE TABLE order_items (\n    order_id VARCHAR NOT NULL,\n    customer_id VARCHAR NOT NULL,\n    product_id VARCHAR NOT NULL,\n    quantity INTEGER NOT NULL,\n    unit_price DECIMAL(10, 2) NOT NULL,\n    PRIMARY KEY (order_id, product_id),\n    FOREIGN KEY (order_id) REFERENCES orders(order_id),\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id),\n    FOREIGN KEY (product_id) REFERENCES products(product_id)\n);\n\nCREATE TABLE shipments (\n    shipment_id VARCHAR PRIMARY KEY,\n    order_id VARCHAR NOT NULL,\n    carrier VARCHAR NOT NULL,\n    shipped_date DATE NOT NULL,\n    delivered_date DATE,\n    shipping_cost_cents INTEGER NOT NULL,\n    FOREIGN KEY (order_id) REFERENCES orders(order_id)\n);\n\nCREATE TABLE customer_profiles (\n    customer_id VARCHAR PRIMARY KEY,\n    signup_channel VARCHAR,\n    age INTEGER,\n    newsletter BOOLEAN NOT NULL,\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id)\n);\n\nQuestion: What is the total revenue from completed orders for each sales channel?\n\nPlan:\n1. Step 1: Define the population of completed orders by filtering the `orders` table on `status`. Inspect distinct status values to confirm which codes represent completion (e.g., 'completed', 'delivered') and apply the appropriate WHERE clause.\n2. Step 2: Join the filtered `orders` table with `order_items` on `order_id` to retrieve line-item data (quantity, unit_price) for all orders in the completed population.\n3. Step 3: Calculate gross revenue per line item as `quantity * unit_price`. Per business definition, revenue is gross and before discounts, so discount columns (`order_discounts`) are intentionally excluded from the calculation.\n4. Step 4: Group the resulting line items by `sales_channel` from the `orders` table, since the question requires revenue broken down by sales channel.\n5. Step 5: Aggregate total revenue per sales channel using `SUM(quantity * unit_price)`. This produces one row per sales_channel with the total gross revenue from completed orders.\n6. Step 6: Data quality checks before trusting results: verify the status filter captures all intended completed orders (check for archived/cancelled statuses that should be excluded); confirm `quantity` and `unit_price` have no NULLs or unexpected negatives (schema marks them NOT NULL); ensure no duplicate order_items per order (primary key is (order_id, product_id)); validate `sales_channel` is never NULL; and cross-check that discount amounts do not inadvertently factor into the revenue sum."
+        }
+      ],
+      "response": {
+        "role": "assistant",
+        "content": "",
+        "tool_calls": [
+          {
+            "id": "call-18004fe9-c32f-4703-94b6-efdb4258de1f",
+            "type": "function",
+            "function": {
+              "name": "inspect_table",
+              "arguments": "{\"table_name\": \"orders\"}"
+            }
+          }
+        ]
+      },
+      "prompt_tokens": 1544,
+      "completion_tokens": 66,
+      "cost_usd": 0.0,
+      "latency_ms": 934.8,
+      "temperature": 0.0,
+      "error": null
+    },
+    {
+      "stage": "executor",
+      "messages": [
+        {
+          "role": "system",
+          "content": "You are a careful data analyst. You answer questions about a DuckDB database by writing SQL. You have tools to inspect the schema and data and to run read-only queries.\n\nFollow the plan. Inspect the data and run intermediate queries as needed, then run your final\nquery to see its result. When you are confident, call submit_answer with the final SQL, the\nanswer and your reasoning. Use the tools; do not guess values you can look up."
+        },
+        {
+          "role": "user",
+          "content": "Schema:\n-- Business definitions (shown to the LLM with the schema):\n-- * revenue = gross item revenue, SUM(order_items.quantity * order_items.unit_price), before discounts.\n-- * order_discounts lists discounts applied to an order; an order can have several.\n-- * a share or rate is a fraction between 0 and 1; a percentage is between 0 and 100.\n-- * money columns are in dollars unless the column name says otherwise (shipping_cost_cents is in cents).\n-- * an order can be split into several shipments; delivered_date is NULL while a shipment is in transit.\n-- * customer_profiles columns are NULL when the value was never recorded.\n\nCREATE TABLE customers (\n    customer_id VARCHAR PRIMARY KEY,\n    customer_name VARCHAR NOT NULL,\n    segment VARCHAR NOT NULL,\n    region VARCHAR NOT NULL\n);\n\nCREATE TABLE products (\n    product_id VARCHAR PRIMARY KEY,\n    product_name VARCHAR NOT NULL,\n    category VARCHAR NOT NULL\n);\n\nCREATE TABLE orders (\n    order_id VARCHAR PRIMARY KEY,\n    customer_id VARCHAR NOT NULL,\n    order_date DATE NOT NULL,\n    status VARCHAR NOT NULL,\n    sales_channel VARCHAR NOT NULL,\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id)\n);\n\nCREATE TABLE order_discounts (\n    discount_id VARCHAR PRIMARY KEY,\n    order_id VARCHAR NOT NULL,\n    discount_code VARCHAR NOT NULL,\n    discount_amount DECIMAL(10, 2) NOT NULL,\n    FOREIGN KEY (order_id) REFERENCES orders(order_id)\n);\n\nCREATE TABLE order_items (\n    order_id VARCHAR NOT NULL,\n    customer_id VARCHAR NOT NULL,\n    product_id VARCHAR NOT NULL,\n    quantity INTEGER NOT NULL,\n    unit_price DECIMAL(10, 2) NOT NULL,\n    PRIMARY KEY (order_id, product_id),\n    FOREIGN KEY (order_id) REFERENCES orders(order_id),\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id),\n    FOREIGN KEY (product_id) REFERENCES products(product_id)\n);\n\nCREATE TABLE shipments (\n    shipment_id VARCHAR PRIMARY KEY,\n    order_id VARCHAR NOT NULL,\n    carrier VARCHAR NOT NULL,\n    shipped_date DATE NOT NULL,\n    delivered_date DATE,\n    shipping_cost_cents INTEGER NOT NULL,\n    FOREIGN KEY (order_id) REFERENCES orders(order_id)\n);\n\nCREATE TABLE customer_profiles (\n    customer_id VARCHAR PRIMARY KEY,\n    signup_channel VARCHAR,\n    age INTEGER,\n    newsletter BOOLEAN NOT NULL,\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id)\n);\n\nQuestion: What is the total revenue from completed orders for each sales channel?\n\nPlan:\n1. Step 1: Define the population of completed orders by filtering the `orders` table on `status`. Inspect distinct status values to confirm which codes represent completion (e.g., 'completed', 'delivered') and apply the appropriate WHERE clause.\n2. Step 2: Join the filtered `orders` table with `order_items` on `order_id` to retrieve line-item data (quantity, unit_price) for all orders in the completed population.\n3. Step 3: Calculate gross revenue per line item as `quantity * unit_price`. Per business definition, revenue is gross and before discounts, so discount columns (`order_discounts`) are intentionally excluded from the calculation.\n4. Step 4: Group the resulting line items by `sales_channel` from the `orders` table, since the question requires revenue broken down by sales channel.\n5. Step 5: Aggregate total revenue per sales channel using `SUM(quantity * unit_price)`. This produces one row per sales_channel with the total gross revenue from completed orders.\n6. Step 6: Data quality checks before trusting results: verify the status filter captures all intended completed orders (check for archived/cancelled statuses that should be excluded); confirm `quantity` and `unit_price` have no NULLs or unexpected negatives (schema marks them NOT NULL); ensure no duplicate order_items per order (primary key is (order_id, product_id)); validate `sales_channel` is never NULL; and cross-check that discount amounts do not inadvertently factor into the revenue sum."
+        },
+        {
+          "role": "assistant",
+          "content": "",
+          "tool_calls": [
+            {
+              "id": "call-18004fe9-c32f-4703-94b6-efdb4258de1f",
+              "type": "function",
+              "function": {
+                "name": "inspect_table",
+                "arguments": "{\"table_name\": \"orders\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call-18004fe9-c32f-4703-94b6-efdb4258de1f",
+          "content": "{\"table\": \"orders\", \"row_count\": 6, \"columns\": {\"order_id\": {\"distinct\": 6, \"nulls\": 0}, \"customer_id\": {\"distinct\": 4, \"nulls\": 0}, \"order_date\": {\"distinct\": 6, \"nulls\": 0}, \"status\": {\"distinct\": 2, \"nulls\": 0}, \"sales_channel\": {\"distinct\": 3, \"nulls\": 0}}, \"sample_rows\": [{\"order_id\": \"O1001\", \"customer_id\": \"C001\", \"order_date\": \"2026-01-05\", \"status\": \"completed\", \"sales_channel\": \"online\"}, {\"order_id\": \"O1002\", \"customer_id\": \"C001\", \"order_date\": \"2026-01-10\", \"status\": \"completed\", \"sales_channel\": \"online\"}, {\"order_id\": \"O1003\", \"customer_id\": \"C002\", \"order_date\": \"2026-01-11\", \"status\": \"completed\", \"sales_channel\": \"retail\"}, {\"order_id\": \"O1004\", \"customer_id\": \"C003\", \"order_date\": \"2026-01-15\", \"status\": \"cancelled\", \"sales_channel\": \"online\"}, {\"order_id\": \"O1005\", \"customer_id\": \"C003\", \"order_date\": \"2026-01-20\", \"status\": \"completed\", \"sales_channel\": \"retail\"}]}"
+        }
+      ],
+      "response": {
+        "role": "assistant",
+        "content": "",
+        "tool_calls": [
+          {
+            "id": "call-5655544a-4395-49b9-88c4-b489be085c4c",
+            "type": "function",
+            "function": {
+              "name": "inspect_table",
+              "arguments": "{\"table_name\": \"order_items\"}"
+            }
+          }
+        ]
+      },
+      "prompt_tokens": 1952,
+      "completion_tokens": 141,
+      "cost_usd": 0.0,
+      "latency_ms": 1264.9,
+      "temperature": 0.0,
+      "error": null
+    },
+    {
+      "stage": "executor",
+      "messages": [
+        {
+          "role": "system",
+          "content": "You are a careful data analyst. You answer questions about a DuckDB database by writing SQL. You have tools to inspect the schema and data and to run read-only queries.\n\nFollow the plan. Inspect the data and run intermediate queries as needed, then run your final\nquery to see its result. When you are confident, call submit_answer with the final SQL, the\nanswer and your reasoning. Use the tools; do not guess values you can look up."
+        },
+        {
+          "role": "user",
+          "content": "Schema:\n-- Business definitions (shown to the LLM with the schema):\n-- * revenue = gross item revenue, SUM(order_items.quantity * order_items.unit_price), before discounts.\n-- * order_discounts lists discounts applied to an order; an order can have several.\n-- * a share or rate is a fraction between 0 and 1; a percentage is between 0 and 100.\n-- * money columns are in dollars unless the column name says otherwise (shipping_cost_cents is in cents).\n-- * an order can be split into several shipments; delivered_date is NULL while a shipment is in transit.\n-- * customer_profiles columns are NULL when the value was never recorded.\n\nCREATE TABLE customers (\n    customer_id VARCHAR PRIMARY KEY,\n    customer_name VARCHAR NOT NULL,\n    segment VARCHAR NOT NULL,\n    region VARCHAR NOT NULL\n);\n\nCREATE TABLE products (\n    product_id VARCHAR PRIMARY KEY,\n    product_name VARCHAR NOT NULL,\n    category VARCHAR NOT NULL\n);\n\nCREATE TABLE orders (\n    order_id VARCHAR PRIMARY KEY,\n    customer_id VARCHAR NOT NULL,\n    order_date DATE NOT NULL,\n    status VARCHAR NOT NULL,\n    sales_channel VARCHAR NOT NULL,\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id)\n);\n\nCREATE TABLE order_discounts (\n    discount_id VARCHAR PRIMARY KEY,\n    order_id VARCHAR NOT NULL,\n    discount_code VARCHAR NOT NULL,\n    discount_amount DECIMAL(10, 2) NOT NULL,\n    FOREIGN KEY (order_id) REFERENCES orders(order_id)\n);\n\nCREATE TABLE order_items (\n    order_id VARCHAR NOT NULL,\n    customer_id VARCHAR NOT NULL,\n    product_id VARCHAR NOT NULL,\n    quantity INTEGER NOT NULL,\n    unit_price DECIMAL(10, 2) NOT NULL,\n    PRIMARY KEY (order_id, product_id),\n    FOREIGN KEY (order_id) REFERENCES orders(order_id),\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id),\n    FOREIGN KEY (product_id) REFERENCES products(product_id)\n);\n\nCREATE TABLE shipments (\n    shipment_id VARCHAR PRIMARY KEY,\n    order_id VARCHAR NOT NULL,\n    carrier VARCHAR NOT NULL,\n    shipped_date DATE NOT NULL,\n    delivered_date DATE,\n    shipping_cost_cents INTEGER NOT NULL,\n    FOREIGN KEY (order_id) REFERENCES orders(order_id)\n);\n\nCREATE TABLE customer_profiles (\n    customer_id VARCHAR PRIMARY KEY,\n    signup_channel VARCHAR,\n    age INTEGER,\n    newsletter BOOLEAN NOT NULL,\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id)\n);\n\nQuestion: What is the total revenue from completed orders for each sales channel?\n\nPlan:\n1. Step 1: Define the population of completed orders by filtering the `orders` table on `status`. Inspect distinct status values to confirm which codes represent completion (e.g., 'completed', 'delivered') and apply the appropriate WHERE clause.\n2. Step 2: Join the filtered `orders` table with `order_items` on `order_id` to retrieve line-item data (quantity, unit_price) for all orders in the completed population.\n3. Step 3: Calculate gross revenue per line item as `quantity * unit_price`. Per business definition, revenue is gross and before discounts, so discount columns (`order_discounts`) are intentionally excluded from the calculation.\n4. Step 4: Group the resulting line items by `sales_channel` from the `orders` table, since the question requires revenue broken down by sales channel.\n5. Step 5: Aggregate total revenue per sales channel using `SUM(quantity * unit_price)`. This produces one row per sales_channel with the total gross revenue from completed orders.\n6. Step 6: Data quality checks before trusting results: verify the status filter captures all intended completed orders (check for archived/cancelled statuses that should be excluded); confirm `quantity` and `unit_price` have no NULLs or unexpected negatives (schema marks them NOT NULL); ensure no duplicate order_items per order (primary key is (order_id, product_id)); validate `sales_channel` is never NULL; and cross-check that discount amounts do not inadvertently factor into the revenue sum."
+        },
+        {
+          "role": "assistant",
+          "content": "",
+          "tool_calls": [
+            {
+              "id": "call-18004fe9-c32f-4703-94b6-efdb4258de1f",
+              "type": "function",
+              "function": {
+                "name": "inspect_table",
+                "arguments": "{\"table_name\": \"orders\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call-18004fe9-c32f-4703-94b6-efdb4258de1f",
+          "content": "{\"table\": \"orders\", \"row_count\": 6, \"columns\": {\"order_id\": {\"distinct\": 6, \"nulls\": 0}, \"customer_id\": {\"distinct\": 4, \"nulls\": 0}, \"order_date\": {\"distinct\": 6, \"nulls\": 0}, \"status\": {\"distinct\": 2, \"nulls\": 0}, \"sales_channel\": {\"distinct\": 3, \"nulls\": 0}}, \"sample_rows\": [{\"order_id\": \"O1001\", \"customer_id\": \"C001\", \"order_date\": \"2026-01-05\", \"status\": \"completed\", \"sales_channel\": \"online\"}, {\"order_id\": \"O1002\", \"customer_id\": \"C001\", \"order_date\": \"2026-01-10\", \"status\": \"completed\", \"sales_channel\": \"online\"}, {\"order_id\": \"O1003\", \"customer_id\": \"C002\", \"order_date\": \"2026-01-11\", \"status\": \"completed\", \"sales_channel\": \"retail\"}, {\"order_id\": \"O1004\", \"customer_id\": \"C003\", \"order_date\": \"2026-01-15\", \"status\": \"cancelled\", \"sales_channel\": \"online\"}, {\"order_id\": \"O1005\", \"customer_id\": \"C003\", \"order_date\": \"2026-01-20\", \"status\": \"completed\", \"sales_channel\": \"retail\"}]}"
+        },
+        {
+          "role": "assistant",
+          "content": "",
+          "tool_calls": [
+            {
+              "id": "call-5655544a-4395-49b9-88c4-b489be085c4c",
+              "type": "function",
+              "function": {
+                "name": "inspect_table",
+                "arguments": "{\"table_name\": \"order_items\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call-5655544a-4395-49b9-88c4-b489be085c4c",
+          "content": "{\"table\": \"order_items\", \"row_count\": 7, \"columns\": {\"order_id\": {\"distinct\": 6, \"nulls\": 0}, \"customer_id\": {\"distinct\": 4, \"nulls\": 0}, \"product_id\": {\"distinct\": 3, \"nulls\": 0}, \"quantity\": {\"distinct\": 4, \"nulls\": 0}, \"unit_price\": {\"distinct\": 3, \"nulls\": 0}}, \"sample_rows\": [{\"order_id\": \"O1001\", \"customer_id\": \"C001\", \"product_id\": \"P001\", \"quantity\": 2, \"unit_price\": 10.0}, {\"order_id\": \"O1001\", \"customer_id\": \"C001\", \"product_id\": \"P002\", \"quantity\": 1, \"unit_price\": 20.0}, {\"order_id\": \"O1002\", \"customer_id\": \"C001\", \"product_id\": \"P001\", \"quantity\": 1, \"unit_price\": 10.0}, {\"order_id\": \"O1003\", \"customer_id\": \"C002\", \"product_id\": \"P002\", \"quantity\": 3, \"unit_price\": 20.0}, {\"order_id\": \"O1004\", \"customer_id\": \"C003\", \"product_id\": \"P003\", \"quantity\": 1, \"unit_price\": 50.0}]}"
+        }
+      ],
+      "response": {
+        "role": "assistant",
+        "content": "",
+        "tool_calls": [
+          {
+            "id": "call-f8cd02b5-08c4-4308-808f-d9dce2358c68",
+            "type": "function",
+            "function": {
+              "name": "run_sql",
+              "arguments": "{\"query\": \"SELECT o.sales_channel, SUM(oi.quantity * oi.unit_price) AS total_revenue\\nFROM orders o\\nJOIN order_items oi ON o.order_id = oi.order_id\\nWHERE o.status = 'completed'\\nGROUP BY o.sales_channel\"}"
+            }
+          }
+        ]
+      },
+      "prompt_tokens": 2343,
+      "completion_tokens": 342,
+      "cost_usd": 0.0,
+      "latency_ms": 2959.1,
+      "temperature": 0.0,
+      "error": null
+    },
+    {
+      "stage": "executor",
+      "messages": [
+        {
+          "role": "system",
+          "content": "You are a careful data analyst. You answer questions about a DuckDB database by writing SQL. You have tools to inspect the schema and data and to run read-only queries.\n\nFollow the plan. Inspect the data and run intermediate queries as needed, then run your final\nquery to see its result. When you are confident, call submit_answer with the final SQL, the\nanswer and your reasoning. Use the tools; do not guess values you can look up."
+        },
+        {
+          "role": "user",
+          "content": "Schema:\n-- Business definitions (shown to the LLM with the schema):\n-- * revenue = gross item revenue, SUM(order_items.quantity * order_items.unit_price), before discounts.\n-- * order_discounts lists discounts applied to an order; an order can have several.\n-- * a share or rate is a fraction between 0 and 1; a percentage is between 0 and 100.\n-- * money columns are in dollars unless the column name says otherwise (shipping_cost_cents is in cents).\n-- * an order can be split into several shipments; delivered_date is NULL while a shipment is in transit.\n-- * customer_profiles columns are NULL when the value was never recorded.\n\nCREATE TABLE customers (\n    customer_id VARCHAR PRIMARY KEY,\n    customer_name VARCHAR NOT NULL,\n    segment VARCHAR NOT NULL,\n    region VARCHAR NOT NULL\n);\n\nCREATE TABLE products (\n    product_id VARCHAR PRIMARY KEY,\n    product_name VARCHAR NOT NULL,\n    category VARCHAR NOT NULL\n);\n\nCREATE TABLE orders (\n    order_id VARCHAR PRIMARY KEY,\n    customer_id VARCHAR NOT NULL,\n    order_date DATE NOT NULL,\n    status VARCHAR NOT NULL,\n    sales_channel VARCHAR NOT NULL,\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id)\n);\n\nCREATE TABLE order_discounts (\n    discount_id VARCHAR PRIMARY KEY,\n    order_id VARCHAR NOT NULL,\n    discount_code VARCHAR NOT NULL,\n    discount_amount DECIMAL(10, 2) NOT NULL,\n    FOREIGN KEY (order_id) REFERENCES orders(order_id)\n);\n\nCREATE TABLE order_items (\n    order_id VARCHAR NOT NULL,\n    customer_id VARCHAR NOT NULL,\n    product_id VARCHAR NOT NULL,\n    quantity INTEGER NOT NULL,\n    unit_price DECIMAL(10, 2) NOT NULL,\n    PRIMARY KEY (order_id, product_id),\n    FOREIGN KEY (order_id) REFERENCES orders(order_id),\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id),\n    FOREIGN KEY (product_id) REFERENCES products(product_id)\n);\n\nCREATE TABLE shipments (\n    shipment_id VARCHAR PRIMARY KEY,\n    order_id VARCHAR NOT NULL,\n    carrier VARCHAR NOT NULL,\n    shipped_date DATE NOT NULL,\n    delivered_date DATE,\n    shipping_cost_cents INTEGER NOT NULL,\n    FOREIGN KEY (order_id) REFERENCES orders(order_id)\n);\n\nCREATE TABLE customer_profiles (\n    customer_id VARCHAR PRIMARY KEY,\n    signup_channel VARCHAR,\n    age INTEGER,\n    newsletter BOOLEAN NOT NULL,\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id)\n);\n\nQuestion: What is the total revenue from completed orders for each sales channel?\n\nPlan:\n1. Step 1: Define the population of completed orders by filtering the `orders` table on `status`. Inspect distinct status values to confirm which codes represent completion (e.g., 'completed', 'delivered') and apply the appropriate WHERE clause.\n2. Step 2: Join the filtered `orders` table with `order_items` on `order_id` to retrieve line-item data (quantity, unit_price) for all orders in the completed population.\n3. Step 3: Calculate gross revenue per line item as `quantity * unit_price`. Per business definition, revenue is gross and before discounts, so discount columns (`order_discounts`) are intentionally excluded from the calculation.\n4. Step 4: Group the resulting line items by `sales_channel` from the `orders` table, since the question requires revenue broken down by sales channel.\n5. Step 5: Aggregate total revenue per sales channel using `SUM(quantity * unit_price)`. This produces one row per sales_channel with the total gross revenue from completed orders.\n6. Step 6: Data quality checks before trusting results: verify the status filter captures all intended completed orders (check for archived/cancelled statuses that should be excluded); confirm `quantity` and `unit_price` have no NULLs or unexpected negatives (schema marks them NOT NULL); ensure no duplicate order_items per order (primary key is (order_id, product_id)); validate `sales_channel` is never NULL; and cross-check that discount amounts do not inadvertently factor into the revenue sum."
+        },
+        {
+          "role": "assistant",
+          "content": "",
+          "tool_calls": [
+            {
+              "id": "call-18004fe9-c32f-4703-94b6-efdb4258de1f",
+              "type": "function",
+              "function": {
+                "name": "inspect_table",
+                "arguments": "{\"table_name\": \"orders\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call-18004fe9-c32f-4703-94b6-efdb4258de1f",
+          "content": "{\"table\": \"orders\", \"row_count\": 6, \"columns\": {\"order_id\": {\"distinct\": 6, \"nulls\": 0}, \"customer_id\": {\"distinct\": 4, \"nulls\": 0}, \"order_date\": {\"distinct\": 6, \"nulls\": 0}, \"status\": {\"distinct\": 2, \"nulls\": 0}, \"sales_channel\": {\"distinct\": 3, \"nulls\": 0}}, \"sample_rows\": [{\"order_id\": \"O1001\", \"customer_id\": \"C001\", \"order_date\": \"2026-01-05\", \"status\": \"completed\", \"sales_channel\": \"online\"}, {\"order_id\": \"O1002\", \"customer_id\": \"C001\", \"order_date\": \"2026-01-10\", \"status\": \"completed\", \"sales_channel\": \"online\"}, {\"order_id\": \"O1003\", \"customer_id\": \"C002\", \"order_date\": \"2026-01-11\", \"status\": \"completed\", \"sales_channel\": \"retail\"}, {\"order_id\": \"O1004\", \"customer_id\": \"C003\", \"order_date\": \"2026-01-15\", \"status\": \"cancelled\", \"sales_channel\": \"online\"}, {\"order_id\": \"O1005\", \"customer_id\": \"C003\", \"order_date\": \"2026-01-20\", \"status\": \"completed\", \"sales_channel\": \"retail\"}]}"
+        },
+        {
+          "role": "assistant",
+          "content": "",
+          "tool_calls": [
+            {
+              "id": "call-5655544a-4395-49b9-88c4-b489be085c4c",
+              "type": "function",
+              "function": {
+                "name": "inspect_table",
+                "arguments": "{\"table_name\": \"order_items\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call-5655544a-4395-49b9-88c4-b489be085c4c",
+          "content": "{\"table\": \"order_items\", \"row_count\": 7, \"columns\": {\"order_id\": {\"distinct\": 6, \"nulls\": 0}, \"customer_id\": {\"distinct\": 4, \"nulls\": 0}, \"product_id\": {\"distinct\": 3, \"nulls\": 0}, \"quantity\": {\"distinct\": 4, \"nulls\": 0}, \"unit_price\": {\"distinct\": 3, \"nulls\": 0}}, \"sample_rows\": [{\"order_id\": \"O1001\", \"customer_id\": \"C001\", \"product_id\": \"P001\", \"quantity\": 2, \"unit_price\": 10.0}, {\"order_id\": \"O1001\", \"customer_id\": \"C001\", \"product_id\": \"P002\", \"quantity\": 1, \"unit_price\": 20.0}, {\"order_id\": \"O1002\", \"customer_id\": \"C001\", \"product_id\": \"P001\", \"quantity\": 1, \"unit_price\": 10.0}, {\"order_id\": \"O1003\", \"customer_id\": \"C002\", \"product_id\": \"P002\", \"quantity\": 3, \"unit_price\": 20.0}, {\"order_id\": \"O1004\", \"customer_id\": \"C003\", \"product_id\": \"P003\", \"quantity\": 1, \"unit_price\": 50.0}]}"
+        },
+        {
+          "role": "assistant",
+          "content": "",
+          "tool_calls": [
+            {
+              "id": "call-f8cd02b5-08c4-4308-808f-d9dce2358c68",
+              "type": "function",
+              "function": {
+                "name": "run_sql",
+                "arguments": "{\"query\": \"SELECT o.sales_channel, SUM(oi.quantity * oi.unit_price) AS total_revenue\\nFROM orders o\\nJOIN order_items oi ON o.order_id = oi.order_id\\nWHERE o.status = 'completed'\\nGROUP BY o.sales_channel\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call-f8cd02b5-08c4-4308-808f-d9dce2358c68",
+          "content": "{\"columns\": [\"sales_channel\", \"total_revenue\"], \"rows\": [{\"sales_channel\": \"online\", \"total_revenue\": 50.0}, {\"sales_channel\": \"partner\", \"total_revenue\": 40.0}, {\"sales_channel\": \"retail\", \"total_revenue\": 160.0}], \"row_count\": 3, \"truncated\": false}"
+        }
+      ],
+      "response": {
+        "role": "assistant",
+        "content": "",
+        "tool_calls": [
+          {
+            "id": "call-7f442aa4-b160-428f-b77b-d407057ff88a",
+            "type": "function",
+            "function": {
+              "name": "submit_answer",
+              "arguments": "{\"sql\": \"SELECT o.sales_channel, SUM(oi.quantity * oi.unit_price) AS total_revenue\\nFROM orders o\\nJOIN order_items oi ON o.order_id = oi.order_id\\nWHERE o.status = 'completed'\\nGROUP BY o.sales_channel\", \"answer\": \"online: 50.0, partner: 40.0, retail: 160.0\", \"reasoning\": \"The query filters orders to only those with status 'completed', then joins with order_items to calculate gross revenue (quantity * unit_price) per line item, and finally aggregates by sales_channel. This follows the business definition of revenue as gross item revenue before discounts, and excludes discount columns entirely. The WHERE clause uses 'completed' as the status code for completed orders based on the orders table inspection showing distinct statuses of 'completed' and 'cancelled'.\"}"
+            }
+          }
+        ]
+      },
+      "prompt_tokens": 2524,
+      "completion_tokens": 592,
+      "cost_usd": 0.0,
+      "latency_ms": 3702.3,
+      "temperature": 0.0,
+      "error": null
+    }
+  ],
+  "totals": {
+    "llm_calls": 5,
+    "prompt_tokens": 9043,
+    "completion_tokens": 2528,
+    "cost_usd": 0.0,
+    "llm_latency_ms": 20379.8
+  }
+}
