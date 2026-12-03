@@ -34,8 +34,10 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import threading
 import time
 import traceback
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 from pathlib import Path
 
@@ -130,7 +132,7 @@ def run_one(model, mode: str, case: dict, critic_inputs: dict, verifier_connecti
     return record
 
 
-def run(model_name: str, modes: list[str], case_filter: set[str] | None, force: bool) -> None:
+def run(model_name: str, modes: list[str], case_filter: set[str] | None, force: bool, workers: int = 1) -> None:
     model = get_model(model_name)
     cases = load_cases()
     if case_filter:
@@ -138,7 +140,6 @@ def run(model_name: str, modes: list[str], case_filter: set[str] | None, force: 
         if unknown:
             raise SystemExit(f"Unknown case ids: {sorted(unknown)}")
     representatives = list(question_groups(cases).values())
-    verifier_connection = connect()
 
     for mode in modes:
         targets = cases if mode in CRITIQUE_GIVEN_MODES else representatives
@@ -148,28 +149,43 @@ def run(model_name: str, modes: list[str], case_filter: set[str] | None, force: 
             else:
                 wanted = {c["question"] for c in cases if c["case_id"] in case_filter}
                 targets = [c for c in targets if c["question"] in wanted]
-        print(f"\n== {model.name} / {mode}: {len(targets)} case(s)")
-        for case in targets:
+        _log(f"== {model.name} / {mode}: {len(targets)} case(s)")
+
+        def job(case, mode=mode):
             case_id = case["case_id"]
             if not force and load_record(model.name, mode, case_id):
-                print(f"  {case_id}: cached")
-                continue
+                return
             critic_inputs = {}
             if mode in ("self_critique", "verify_repair"):
                 source = load_record(model.name, "tool_using", case_id)
                 if not source or source.get("error"):
-                    print(f"  {case_id}: skipped (no successful tool_using record to critique)")
-                    continue
+                    _log(f"  {model.name}/{mode}/{case_id}: skipped (no successful tool_using record)")
+                    return
                 critic_inputs["tool_using"] = source["output"]
+            # DuckDB connections are not shared across threads: each job opens its own.
+            verifier_connection = connect()
             if mode == "critique_given_evidence":
                 verdict = verify(verifier_connection, case["buggy_sql"], case.get("verification_spec"))
                 critic_inputs["evidence"] = verdict.to_dict()["checks"]
             record = run_one(model, mode, case, critic_inputs, verifier_connection)
             save_record(model.name, mode, case_id, record)
             status = "ERROR " + record["error"] if record["error"] else _status(mode, record["output"])
-            print(f"  {case_id}: {status} ({record['wall_time_ms'] / 1000:.1f}s, "
-                  f"{record['totals']['llm_calls']} calls)")
+            _log(f"  {model.name}/{mode}/{case_id}: {status} ({record['wall_time_ms'] / 1000:.1f}s, "
+                 f"{record['totals']['llm_calls']} calls)")
+
+        # Cases of one mode run concurrently; modes stay in order because self_critique and
+        # verify_repair read the tool_using records. The shared rate limiter caps the request rate.
+        with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
+            list(pool.map(job, targets))
     export(model.name)
+
+
+_print_lock = threading.Lock()
+
+
+def _log(message: str) -> None:
+    with _print_lock:
+        print(message, flush=True)
 
 
 def _status(mode: str, output: dict) -> str:
@@ -244,6 +260,9 @@ def main() -> int:
                         help=f"comma-separated, from: {', '.join(ALL_MODES)}")
     parser.add_argument("--cases", help="comma-separated case ids (default: all)")
     parser.add_argument("--force", action="store_true", help="re-run cases that already have a saved record")
+    parser.add_argument("--workers", type=int, default=1,
+                        help="cases run concurrently per model; with several models, the models also run "
+                             "concurrently. All requests to one provider share its rate limit.")
     parser.add_argument("--export-only", action="store_true", help="only rebuild export files from saved records")
     args = parser.parse_args()
 
@@ -257,8 +276,14 @@ def main() -> int:
     if bad:
         raise SystemExit(f"Unknown modes {bad}. Available: {', '.join(ALL_MODES)}")
     case_filter = {c.strip() for c in args.cases.split(",")} if args.cases else None
-    for name in model_names:
-        run(name, modes, case_filter, args.force)
+    if args.workers > 1 and len(model_names) > 1:
+        with ThreadPoolExecutor(max_workers=len(model_names)) as pool:
+            futures = [pool.submit(run, name, modes, case_filter, args.force, args.workers) for name in model_names]
+            for future in futures:
+                future.result()
+    else:
+        for name in model_names:
+            run(name, modes, case_filter, args.force, args.workers)
     return 0
 
 
