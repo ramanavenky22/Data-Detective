@@ -81,7 +81,7 @@ The candidate SQL can come from two places:
 |---|---|---|
 | `executes` | execution | The query fails to run |
 | `join_keys` | static (query + schema) | A join predicate that is not a declared FK→PK relationship. A CTE or subquery column is traced back (through renames) to its base column; a CTE or subquery grouped by the join key counts as the unique (PK) side; a key that cannot be traced is not judged |
-| `required_filters` | static (plus stored values in the full verifier) | A filter stated in the question (e.g. completed orders) that nothing restricting the aggregated rows enforces. Inside a `UNION`, every branch must enforce it. Counts: top-level `AND` conditions of a `WHERE` or inner-join `ON`, and the subquery of a semi-join (`key IN (SELECT ...)`, correlated `EXISTS`). Does not count: `OR` branches, `CASE`, uncorrelated `EXISTS`, outer-join `ON`, or an `IN` list with extra values. With the stored values, `<> 'cancelled'`, `NOT IN` and `LOWER(col) = 'v'` count when they leave exactly the required value |
+| `required_filters` | static (plus stored values in the full verifier) | A filter stated in the question (e.g. completed orders, or online or partner orders) whose value set the conditions restricting the aggregated rows do not leave exactly. An `OR` on one column counts as the union of its values; inside a `UNION`, every branch must restrict the column and the branches together must leave the set. Counts: top-level `AND` conditions of a `WHERE` or inner-join `ON`, and the subquery of a semi-join (`key IN (SELECT ...)`, correlated `EXISTS`). Does not count: an `OR` across different columns, `CASE`, uncorrelated `EXISTS`, outer-join `ON`, or an `IN` list with extra values. With the stored values, `<> 'cancelled'`, `NOT IN` and `LOWER(col) = 'v'` count when they leave exactly the required value |
 | `grouping` | static | GROUP BY columns that differ from the level the question asks for. If the outer query only passes rows through, the CTE's GROUP BY is used. `GROUP BY ALL` and positional `GROUP BY 1, 2` are resolved |
 | `join_fanout` | execution (probe query) | Joins that duplicate rows of a table under `SUM`/`AVG` (joined rows > distinct PKs) |
 | `filter_literal_domain` | execution | A string literal in a `WHERE` or `JOIN ON` equality that matches 0 rows in its column |
@@ -91,7 +91,7 @@ The candidate SQL can come from two places:
 | `units` | static | Spec `output_unit`: money output in the wrong unit, or cents added to dollars (`*_cents` columns are cents) |
 | `as_of` | static | Spec `as_of`: a time-varying column (e.g. `delivered_date`) read without comparing it to the as-of date, i.e. temporal leakage |
 | `date_range` | execution | Spec `date_range`: runs the query's own date conditions on the stored dates and compares the dates kept with the question's inclusive range |
-| `average_grain` | execution | Spec `average_over`: an `AVG` or `SUM/COUNT(*)` over more rows than distinct entity keys (e.g. per line instead of per order) |
+| `average_grain` | execution | Spec `average_over`: an `AVG` or `SUM/COUNT(*)` over more rows than distinct entity keys (e.g. per line instead of per order). If the averaged rows come from a grouped CTE without the key, its `GROUP BY` must include the key |
 
 `required_filters` also checks aggregating scalar subqueries in the `SELECT` list, the usual place for a denominator such as `(SELECT COUNT(*) FROM orders)`. The six checks above were written after the v2 cases were added and a baseline was recorded ([results/baseline_before_v2_checks.md](results/baseline_before_v2_checks.md): 35% of v2 bugs caught). `tests/test_trusted_queries.py` runs the full verifier on all 83 trusted queries, so any false positive on a correct query fails the tests.
 
@@ -158,13 +158,13 @@ The v3 cases were written without seeing the checks added for v2, so they are th
 | v2 (checks written after seeing them) | 100% | 0% | 20/0/0/13 |
 | v3 (held out), as first run | 28% | 30% | 5/13/3/7 |
 | v3 (held out), after the CTE/UNION fixes | 28% | 0% | 5/13/0/10 |
+| v3, after completing the specs (see below) | 50% | 0% | 9/9/0/10 |
 
 The full table, including the static-only and execution-only ablations by split, is in [results/metrics.md](results/metrics.md).
 
 - **False positives, fixed.** Three correct v3 rewrites were flagged: a join to a filtered CTE (123) and a join from a pre-aggregated CTE (127) failed `join_keys`, because a CTE was treated as an unknown table; a `UNION ALL` of two filtered branches (124) failed `required_filters`, because `UNION` branches were not scopes. Both are general gaps in scope handling rather than case-specific rules, and are covered by `tests/test_cte_union_joins.py`. The fix still counts as made after seeing these cases.
-- **Misses, left as found.** No check was added for the 13 missed bugs:
-  - Four need facts the question states but the v3 specs do not record: an inclusive date range (037), the averaging entity (041 per customer, 046 per order), and a two-value channel list (039; `required_filters` takes one value per column).
-  - Nine are bug classes the verifier has no check for: `COUNT(*)` where a distinct count is asked (040, 043, 053), `MAX` or `COUNT` where a sum is asked (050, 052), `EXISTS` where the question says "no discount" (048), and a scalar denominator that is over-filtered or not grouped like the numerator (044, 045, 051).
+- **Specs completed after the first run.** Four misses needed facts the question states but the v3 specs did not record. They were added from the question text, to the bug case and to its correct rewrite alike: an inclusive date range (037, 122), the averaging entity (041 and 126 per customer, 046 per order), and a two-value channel list (039, 121, 124). The last needed `required_filters` to accept a value set (`"values": [...]`), which also made it count an `OR` on one column as a set and combine the values of `UNION` branches. `average_grain` also learned to judge an average over a grouped CTE that does not carry the entity key (041) by the CTE's `GROUP BY`. These changes were made after seeing the misses, so the 50% row is not a clean held-out number; the 28% rows are. Tests for every change are in `tests/test_cte_union_joins.py`.
+- **Misses, left as found.** Nine bugs belong to classes the verifier has no check for: `COUNT(*)` where a distinct count is asked (040, 043, 053), `MAX` or `COUNT` where a sum is asked (050, 052), `EXISTS` where the question says "no discount" (048), and a scalar denominator that is over-filtered or not grouped like the numerator (044, 045, 051). No check was added for them.
 
 The 100% on v1 and v2 is in-sample; v3 is the number to quote for generalization.
 

@@ -72,3 +72,57 @@ def test_top_level_union_branches_are_scopes(connection):
     sql = (UNION_BRANCH.format(status="o.status = 'completed' AND ", channel="online") + " UNION ALL "
            + UNION_BRANCH.format(status="", channel="partner"))
     assert "required_filters" in failed_checks(verify(connection, sql, STATUS))
+
+
+CHANNELS = {"required_filters": [{"column": "status", "value": "completed"},
+                                 {"column": "sales_channel", "values": ["online", "partner"]}],
+            "expected_group_by": []}
+TWO_CHANNEL_BASE = (f"SELECT {REVENUE} AS revenue FROM orders o JOIN order_items oi USING (order_id) "
+                    "WHERE o.status = 'completed' AND ")
+
+
+def test_value_set_filter_matches_in_list(connection):
+    sql = TWO_CHANNEL_BASE + "o.sales_channel IN ('online', 'partner')"
+    assert "required_filters" not in failed_checks(verify(connection, sql, CHANNELS))
+
+
+def test_value_set_filter_flags_wrong_member(connection):
+    sql = TWO_CHANNEL_BASE + "o.sales_channel IN ('online', 'retail')"
+    assert "required_filters" in failed_checks(verify(connection, sql, CHANNELS))
+
+
+def test_value_set_filter_flags_subset(connection):
+    sql = TWO_CHANNEL_BASE + "o.sales_channel = 'online'"
+    assert "required_filters" in failed_checks(verify(connection, sql, CHANNELS))
+
+
+def test_or_on_one_column_counts_as_value_set(connection):
+    sql = TWO_CHANNEL_BASE + "(o.sales_channel = 'online' OR o.sales_channel = 'partner')"
+    assert "required_filters" not in failed_checks(verify(connection, sql, CHANNELS))
+
+
+def test_or_over_two_columns_restricts_nothing(connection):
+    sql = (f"SELECT {REVENUE} AS revenue FROM orders o JOIN order_items oi USING (order_id) "
+           "WHERE o.status = 'completed' OR o.sales_channel = 'online'")
+    assert "required_filters" in failed_checks(verify(connection, sql, STATUS))
+
+
+def test_union_branches_combine_their_values(connection):
+    sql = _union("o.status = 'completed' AND ", "o.status = 'completed' AND ")  # online + partner
+    assert "required_filters" not in failed_checks(verify(connection, sql, CHANNELS))
+
+
+PER_CUSTOMER = {"required_filters": [{"column": "status", "value": "completed"}],
+                "expected_group_by": [], "average_over": {"key": "customer_id"}}
+
+
+def test_average_over_cte_grouped_by_other_key_is_flagged(connection):
+    sql = (f"WITH t AS (SELECT o.order_id, {REVENUE} AS r FROM orders o JOIN order_items oi USING (order_id) "
+           "WHERE o.status = 'completed' GROUP BY o.order_id) SELECT AVG(r) AS avg_revenue FROM t")
+    assert "average_grain" in failed_checks(verify(connection, sql, PER_CUSTOMER))
+
+
+def test_average_over_cte_grouped_by_key_without_projecting_it_passes(connection):
+    sql = (f"WITH t AS (SELECT {REVENUE} AS r FROM orders o JOIN order_items oi USING (order_id) "
+           "WHERE o.status = 'completed' GROUP BY o.customer_id) SELECT AVG(r) AS avg_revenue FROM t")
+    assert "average_grain" not in failed_checks(verify(connection, sql, PER_CUSTOMER))

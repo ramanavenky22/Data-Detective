@@ -421,15 +421,42 @@ def _semi_join_select(node: exp.Expression) -> exp.Select | None:
     return None
 
 
+def _required_values(requirement: dict) -> set[str]:
+    """The values a required filter allows: `"value": v` or `"values": [v, w, ...]`."""
+    return set(requirement["values"]) if "values" in requirement else {requirement["value"]}
+
+
+def _required_text(requirement: dict) -> str:
+    values = sorted(_required_values(requirement))
+    if len(values) == 1:
+        return f"{requirement['column']} = '{values[0]}'"
+    return f"{requirement['column']} IN (" + ", ".join(f"'{v}'" for v in values) + ")"
+
+
+def _disjuncts(node: exp.Expression):
+    """Yield the top-level OR terms of a condition."""
+    while isinstance(node, exp.Paren):
+        node = node.this
+    if isinstance(node, exp.Or):
+        yield from _disjuncts(node.this)
+        yield from _disjuncts(node.expression)
+    else:
+        yield node
+
+
 def check_required_filters(scopes, spec, columns_by_table, connection=None) -> CheckResult:
     """The rows being aggregated must be restricted to the population the question states.
 
-    A restriction counts only if it is a top-level AND condition of a WHERE or inner-join ON
-    in a row-defining scope, or inside the subquery of a semi-join condition (`key IN
-    (SELECT ...)`, correlated EXISTS). Uncorrelated EXISTS, CASE and OR branches do not
-    restrict the rows. `col = 'v'` and `col IN ('v')` always count. With a connection, the
-    check also reads the column's stored values, so `col <> 'x'`, `col NOT IN (...)` and
-    `LOWER(col) = 'v'` count when they leave exactly {'v'}; the static-only ablation omits this.
+    A required filter names a column and the value (or set of values) the question allows. It
+    holds when the conditions restricting the aggregated rows leave exactly that set. A
+    restriction counts only if it is a top-level AND condition of a WHERE or inner-join ON in a
+    row-defining scope, or inside the subquery of a semi-join condition (`key IN (SELECT ...)`,
+    correlated EXISTS). An OR of conditions on the same column counts as the union of their
+    values; CASE, uncorrelated EXISTS and an OR over different columns restrict nothing. Inside
+    a UNION, the branches together must leave exactly the set, and every branch must restrict
+    the column. `col = 'v'` and `col IN (...)` always count. With a connection, the check also
+    reads the column's stored values, so `col <> 'x'`, `col NOT IN (...)` and `LOWER(col) = 'v'`
+    count by the values they leave; the static-only ablation omits this.
     """
     name = "required_filters"
     required = spec.get("required_filters") or []
@@ -438,6 +465,7 @@ def check_required_filters(scopes, spec, columns_by_table, connection=None) -> C
 
     domains: dict[tuple[str, str], set[str]] = {}
     schema_tables = set(columns_by_table)
+    wanted = {r["column"].lower() for r in required}
 
     def allowed_values(col, literals, negated, transform, aliases) -> set[str] | None:
         if not negated and transform is None:
@@ -454,44 +482,70 @@ def check_required_filters(scopes, spec, columns_by_table, connection=None) -> C
         transform = transform or (lambda v: v)
         return {v for v in domains[key] if (transform(str(v)) in literals) != negated}
 
-    satisfied, notes = set(), []
+    notes: list[str] = []
 
-    def visit(select, aliases, depth=0, found=satisfied):
+    def condition_values(condition, aliases):
+        """(column name, values it allows) for a condition on one column's literals, else None."""
+        column, allowed, indirect = None, set(), False
+        for term in _disjuncts(condition):
+            parsed = _literal_set(term)
+            if parsed is None:
+                return None
+            col, literals, negated, transform = parsed
+            if column is not None and col.name.lower() != column:
+                return None
+            column = col.name.lower()
+            values = allowed_values(col, literals, negated, transform, aliases)
+            if values is None:
+                return None
+            allowed |= values
+            indirect = indirect or negated or transform is not None
+        if column in wanted and indirect:
+            notes.append(f"{condition.sql()} leaves {sorted(allowed)} in the data")
+        return column, allowed
+
+    def visit(select, aliases, found, depth=0):
+        """Intersect into `found` (column -> allowed values) every restriction of `select`."""
         for condition in _row_restrictions(select):
             inner = _semi_join_select(condition)
             if inner is not None and depth < 3:
-                visit(inner, _alias_map(inner, schema_tables), depth + 1, found)
+                visit(inner, _alias_map(inner, schema_tables), found, depth + 1)
                 continue
-            parsed = _literal_set(condition)
-            if parsed is None:
+            parsed = condition_values(condition, aliases)
+            if parsed is None or parsed[0] not in wanted:
                 continue
-            col, literals, negated, transform = parsed
-            allowed = allowed_values(col, literals, negated, transform, aliases)
-            for r in required:
-                if col.name.lower() == r["column"].lower() and allowed == {r["value"]}:
-                    found.add((r["column"].lower(), r["value"]))
-                    if negated or transform:
-                        notes.append(f"{condition.sql()} leaves only '{r['value']}' in the data")
+            column, allowed = parsed
+            found[column] = found[column] & allowed if column in found else allowed
 
-    # A UNION's rows come from every branch, so a filter inside a branch counts only if every
-    # branch of that UNION enforces it. Scopes nested in a branch are judged with the branch.
-    unions = {}
-    for select, aliases in scopes:
-        inside = _enclosing_union(select)
-        if inside is None:
-            visit(select, aliases)
-        else:
-            unions[id(inside)] = inside
-    for union in unions.values():
-        per_branch = []
-        for branch in _union_branches(union):
-            found: set = set()
-            for scope in _row_source_selects(branch):
-                visit(scope, _alias_map(scope, schema_tables), 0, found)
-            per_branch.append(found)
-        satisfied.update(set.intersection(*per_branch) if per_branch else set())
-    missing =[f"{r['column']} = '{r['value']}'" for r in required
-               if (r["column"].lower(), r["value"]) not in satisfied]
+    def collect(selects) -> dict[str, set[str]]:
+        """Restrictions over a set of row-defining scopes; UNION branches are combined."""
+        found: dict[str, set[str]] = {}
+        unions = {}
+        for select in selects:
+            inside = _enclosing_union(select)
+            if inside is None:
+                visit(select, _alias_map(select, schema_tables), found)
+            else:
+                unions[id(inside)] = inside
+        for union in unions.values():
+            per_branch = [collect_plain(_row_source_selects(b)) for b in _union_branches(union)]
+            for column in wanted:
+                if per_branch and all(column in b for b in per_branch):
+                    combined = set().union(*(b[column] for b in per_branch))
+                    found[column] = found[column] & combined if column in found else combined
+        return found
+
+    def collect_plain(selects) -> dict[str, set[str]]:
+        found: dict[str, set[str]] = {}
+        for select in selects:
+            visit(select, _alias_map(select, schema_tables), found)
+        return found
+
+    def lacking(found) -> list[str]:
+        return [_required_text(r) for r in required
+                if found.get(r["column"].lower()) != _required_values(r)]
+
+    missing = lacking(collect([select for select, _ in scopes]))
     if missing:
         return CheckResult(
             name, STATIC, "fail",
@@ -504,20 +558,17 @@ def check_required_filters(scopes, spec, columns_by_table, connection=None) -> C
         for target in select.expressions:
             for sub in target.find_all(exp.Subquery):
                 inner = sub.this
-                if sub.find_ancestor(exp.Select) is not select or not isinstance(inner, exp.Select)                         or inner.find(exp.AggFunc) is None:
+                if sub.find_ancestor(exp.Select) is not select or not isinstance(inner, exp.Select) \
+                        or inner.find(exp.AggFunc) is None:
                     continue
-                found: set = set()
-                for scope in _row_source_selects(inner):
-                    visit(scope, _alias_map(scope, schema_tables), 0, found)
-                lacking = [f"{r['column']} = '{r['value']}'" for r in required
-                           if (r["column"].lower(), r["value"]) not in found]
-                if lacking:
+                absent = lacking(collect_plain(_row_source_selects(inner)))
+                if absent:
                     return CheckResult(
                         name, STATIC, "fail",
                         f"The subquery {sub.sql()[:120]} aggregates over a population without "
-                        + ", ".join(lacking) + ", so a ratio built from it uses the wrong denominator.",
+                        + ", ".join(absent) + ", so a ratio built from it uses the wrong denominator.",
                     )
-    note = f" ({'; '.join(notes)})" if notes else ""
+    note = f" ({'; '.join(dict.fromkeys(notes))})" if notes else ""
     return CheckResult(name, STATIC, "pass", "All question filters restrict the aggregated rows." + note)
 
 
@@ -952,6 +1003,20 @@ def check_date_range(connection, scopes, spec, columns_by_table) -> CheckResult:
                        f"Date conditions keep the same {column} values as the question's range ({len(got)} dates).")
 
 
+def _derived_grains(select: exp.Select) -> tuple[str, set[str]] | None:
+    """(name, GROUP BY column names) when `select` reads exactly one source, a single-branch
+    CTE or subquery grouped by plain columns; else None."""
+    sources = _sources(select)
+    derived = _derived_sources(select)
+    if len(sources) != 1 or sources[0].alias_or_name.lower() not in derived:
+        return None
+    branches = _union_branches(derived[sources[0].alias_or_name.lower()])
+    group = branches[0].args.get("group") if len(branches) == 1 else None
+    if group is None or not group.expressions or not all(isinstance(g, exp.Column) for g in group.expressions):
+        return None
+    return sources[0].alias_or_name, {g.name.lower() for g in group.expressions}
+
+
 def check_average_grain(connection, scopes, with_clause, spec) -> CheckResult:
     """An average 'per <entity>' must average over one row per entity.
 
@@ -992,6 +1057,17 @@ def check_average_grain(connection, scopes, with_clause, spec) -> CheckResult:
             except duckdb.Error:
                 continue
         if row is None:
+            # The averaged rows do not carry the key. If they come from one grouped CTE or
+            # subquery, its GROUP BY says what one row is: per `key` only if it groups by it.
+            grains = _derived_grains(select)
+            if grains is None:
+                continue
+            source, keys = grains
+            if key.lower() in keys:
+                evidence.append(f"{source} has one row per {key}")
+            else:
+                problems.append(f"the average is taken over rows of {source}, one per "
+                                f"({', '.join(sorted(keys))}), not one per {key}")
             continue
         if row["n_rows"] > row["n_keys"]:
             problems.append(f"the average is taken over {row['n_rows']} rows for {row['n_keys']} distinct {key} "
