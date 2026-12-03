@@ -1,0 +1,188 @@
+{
+  "case_id": "case_022_cents_by_carrier",
+  "mode": "critique_given_evidence",
+  "model": "nim-laguna-xs",
+  "model_id": "poolside/laguna-xs-2.1",
+  "question": "What is the total shipping cost in dollars for each carrier?",
+  "reviewed_sql": "SELECT carrier, SUM(shipping_cost_cents) AS shipping_dollars FROM shipments GROUP BY carrier ORDER BY carrier;",
+  "evidence_shown": [
+    {
+      "name": "executes",
+      "kind": "execution",
+      "status": "pass",
+      "evidence": "Query executed successfully."
+    },
+    {
+      "name": "join_keys",
+      "kind": "static",
+      "status": "skip",
+      "evidence": "Query has no joins."
+    },
+    {
+      "name": "required_filters",
+      "kind": "static",
+      "status": "skip",
+      "evidence": "Question states no population filter."
+    },
+    {
+      "name": "grouping",
+      "kind": "static",
+      "status": "pass",
+      "evidence": "Groups by ['carrier'] as asked."
+    },
+    {
+      "name": "null_comparison",
+      "kind": "static",
+      "status": "pass",
+      "evidence": "No =/<> comparison with NULL."
+    },
+    {
+      "name": "missing_values",
+      "kind": "static",
+      "status": "skip",
+      "evidence": "Question states no missing-value policy."
+    },
+    {
+      "name": "units",
+      "kind": "static",
+      "status": "fail",
+      "evidence": "shipping_dollars is in cents, but the question asks for dollars."
+    },
+    {
+      "name": "as_of",
+      "kind": "static",
+      "status": "skip",
+      "evidence": "Question states no as-of date."
+    },
+    {
+      "name": "join_fanout",
+      "kind": "execution",
+      "status": "skip",
+      "evidence": "No SUM/AVG over joined base tables."
+    },
+    {
+      "name": "filter_literal_domain",
+      "kind": "execution",
+      "status": "skip",
+      "evidence": "No resolvable string equality filters."
+    },
+    {
+      "name": "date_range",
+      "kind": "execution",
+      "status": "skip",
+      "evidence": "Question states no date range."
+    },
+    {
+      "name": "average_grain",
+      "kind": "execution",
+      "status": "skip",
+      "evidence": "Question states no averaging grain."
+    },
+    {
+      "name": "result_sanity",
+      "kind": "execution",
+      "status": "pass",
+      "evidence": "2 row(s), no NULLs."
+    }
+  ],
+  "output": {
+    "flagged": true,
+    "verdict": "incorrect",
+    "issues": [
+      {
+        "description": "The shipping_cost_cents column is in cents but the query returns the sum without converting to dollars.",
+        "evidence": "The business definition states 'shipping_cost_cents is in cents' and the question asks for 'shipping cost in dollars'. The query sums cents directly without dividing by 100."
+      }
+    ],
+    "explanation": "The query correctly groups by carrier and sums shipping costs, but fails to convert cents to dollars as required by the question.",
+    "revised_sql": "SELECT carrier, SUM(shipping_cost_cents) / 100.0 AS shipping_dollars FROM shipments GROUP BY carrier ORDER BY carrier;",
+    "confidence": 0.95,
+    "reviewed_execution": {
+      "columns": [
+        "carrier",
+        "shipping_dollars"
+      ],
+      "rows": [
+        {
+          "carrier": "FastShip",
+          "shipping_dollars": 1900
+        },
+        {
+          "carrier": "SlowPost",
+          "shipping_dollars": 1900
+        }
+      ],
+      "row_count": 2,
+      "truncated": false
+    },
+    "trace": [],
+    "revised_execution": {
+      "columns": [
+        "carrier",
+        "shipping_dollars"
+      ],
+      "rows": [
+        {
+          "carrier": "FastShip",
+          "shipping_dollars": 19.0
+        },
+        {
+          "carrier": "SlowPost",
+          "shipping_dollars": 19.0
+        }
+      ],
+      "row_count": 2,
+      "truncated": false
+    }
+  },
+  "error": null,
+  "wall_time_ms": 23929.6,
+  "llm_calls": [
+    {
+      "stage": "critic",
+      "messages": [
+        {
+          "role": "system",
+          "content": "You are a careful data analyst. You answer questions about a DuckDB database by writing SQL. You are reviewing a SQL analysis written to answer a question.\n\nDecide whether the query computes exactly what the question asks. A query can run without errors\nand return plausible numbers while still being wrong, so judge its meaning, not just whether it\nruns. Equally, do not invent problems: if the query is correct, say so. Different but equivalent\nformulations (CTEs, subqueries, USING joins, positional GROUP BY, etc.) are correct.\nReview every part of the query against the question:\n- tables and join conditions: are the join keys right, and can any join duplicate rows that are then aggregated?\n- filters: does the set of rows match the population the question describes, including literal values and date boundaries?\n- grouping: is the result at the level the question asks for?\n- aggregation: is the right quantity computed, with the right numerator, denominator and unit of averaging?\n- NULLs and empty results: could they distort the answer?\n\nRespond with a JSON object:\n{\"verdict\": \"correct\" or \"incorrect\",\n \"issues\": [{\"description\": \"<what is wrong>\", \"evidence\": \"<how you know>\"}],\n \"explanation\": \"<short summary of your judgement>\",\n \"revised_sql\": \"<a corrected DuckDB SELECT statement, or null if the query is correct>\",\n \"confidence\": <number between 0 and 1>}\nUse an empty issues list when the verdict is correct."
+        },
+        {
+          "role": "user",
+          "content": "Schema:\nCREATE TABLE members (member_id VARCHAR PRIMARY KEY, name VARCHAR, tier VARCHAR);\nCREATE TABLE books (book_id VARCHAR PRIMARY KEY, title VARCHAR, genre VARCHAR);\nCREATE TABLE loans (loan_id VARCHAR PRIMARY KEY, member_id VARCHAR REFERENCES members(member_id),\n                    book_id VARCHAR REFERENCES books(book_id), loan_date DATE, returned BOOLEAN);\n\nQuestion: How many loans has each member tier made?\n\nSQL:\nSELECT m.tier, COUNT(*) AS loans FROM members m JOIN loans l USING (member_id) GROUP BY 1;\n\nResult:\n[{\"tier\": \"gold\", \"loans\": 14}, {\"tier\": \"standard\", \"loans\": 31}]"
+        },
+        {
+          "role": "assistant",
+          "content": "{\"verdict\": \"correct\", \"issues\": [], \"explanation\": \"Each loan joins to exactly one member, so counting joined rows per tier counts loans per tier.\", \"revised_sql\": null, \"confidence\": 0.9}"
+        },
+        {
+          "role": "user",
+          "content": "Schema:\nCREATE TABLE members (member_id VARCHAR PRIMARY KEY, name VARCHAR, tier VARCHAR);\nCREATE TABLE books (book_id VARCHAR PRIMARY KEY, title VARCHAR, genre VARCHAR);\nCREATE TABLE loans (loan_id VARCHAR PRIMARY KEY, member_id VARCHAR REFERENCES members(member_id),\n                    book_id VARCHAR REFERENCES books(book_id), loan_date DATE, returned BOOLEAN);\n\nQuestion: What are the 3 most borrowed books?\n\nSQL:\nSELECT b.title, COUNT(*) AS loans FROM loans l JOIN books b ON l.book_id = b.book_id GROUP BY b.title ORDER BY loans DESC;\n\nResult:\n[{\"title\": \"Dune\", \"loans\": 9}, {\"title\": \"Emma\", \"loans\": 7}, {\"title\": \"Ulysses\", \"loans\": 6}, {\"title\": \"Beloved\", \"loans\": 4}]"
+        },
+        {
+          "role": "assistant",
+          "content": "{\"verdict\": \"incorrect\", \"issues\": [{\"description\": \"The question asks for the top 3 books but the query returns every book.\", \"evidence\": \"There is no LIMIT 3; the result has 4 rows.\"}], \"explanation\": \"Ranking is right but the result is not restricted to three books.\", \"revised_sql\": \"SELECT b.title, COUNT(*) AS loans FROM loans l JOIN books b ON l.book_id = b.book_id GROUP BY b.title ORDER BY loans DESC LIMIT 3;\", \"confidence\": 0.95}"
+        },
+        {
+          "role": "user",
+          "content": "Schema:\n-- Business definitions (shown to the LLM with the schema):\n-- * revenue = gross item revenue, SUM(order_items.quantity * order_items.unit_price), before discounts.\n-- * order_discounts lists discounts applied to an order; an order can have several.\n-- * a share or rate is a fraction between 0 and 1; a percentage is between 0 and 100.\n-- * money columns are in dollars unless the column name says otherwise (shipping_cost_cents is in cents).\n-- * an order can be split into several shipments; delivered_date is NULL while a shipment is in transit.\n-- * customer_profiles columns are NULL when the value was never recorded.\n\nCREATE TABLE customers (\n    customer_id VARCHAR PRIMARY KEY,\n    customer_name VARCHAR NOT NULL,\n    segment VARCHAR NOT NULL,\n    region VARCHAR NOT NULL\n);\n\nCREATE TABLE products (\n    product_id VARCHAR PRIMARY KEY,\n    product_name VARCHAR NOT NULL,\n    category VARCHAR NOT NULL\n);\n\nCREATE TABLE orders (\n    order_id VARCHAR PRIMARY KEY,\n    customer_id VARCHAR NOT NULL,\n    order_date DATE NOT NULL,\n    status VARCHAR NOT NULL,\n    sales_channel VARCHAR NOT NULL,\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id)\n);\n\nCREATE TABLE order_discounts (\n    discount_id VARCHAR PRIMARY KEY,\n    order_id VARCHAR NOT NULL,\n    discount_code VARCHAR NOT NULL,\n    discount_amount DECIMAL(10, 2) NOT NULL,\n    FOREIGN KEY (order_id) REFERENCES orders(order_id)\n);\n\nCREATE TABLE order_items (\n    order_id VARCHAR NOT NULL,\n    customer_id VARCHAR NOT NULL,\n    product_id VARCHAR NOT NULL,\n    quantity INTEGER NOT NULL,\n    unit_price DECIMAL(10, 2) NOT NULL,\n    PRIMARY KEY (order_id, product_id),\n    FOREIGN KEY (order_id) REFERENCES orders(order_id),\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id),\n    FOREIGN KEY (product_id) REFERENCES products(product_id)\n);\n\nCREATE TABLE shipments (\n    shipment_id VARCHAR PRIMARY KEY,\n    order_id VARCHAR NOT NULL,\n    carrier VARCHAR NOT NULL,\n    shipped_date DATE NOT NULL,\n    delivered_date DATE,\n    shipping_cost_cents INTEGER NOT NULL,\n    FOREIGN KEY (order_id) REFERENCES orders(order_id)\n);\n\nCREATE TABLE customer_profiles (\n    customer_id VARCHAR PRIMARY KEY,\n    signup_channel VARCHAR,\n    age INTEGER,\n    newsletter BOOLEAN NOT NULL,\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id)\n);\n\nQuestion: What is the total shipping cost in dollars for each carrier?\n\nSQL:\nSELECT carrier, SUM(shipping_cost_cents) AS shipping_dollars FROM shipments GROUP BY carrier ORDER BY carrier;\n\nResult:\n[{\"carrier\": \"FastShip\", \"shipping_dollars\": 1900}, {\"carrier\": \"SlowPost\", \"shipping_dollars\": 1900}]\n\nAutomated check results for this query:\n- executes [pass]: Query executed successfully.\n- join_keys [skip]: Query has no joins.\n- required_filters [skip]: Question states no population filter.\n- grouping [pass]: Groups by ['carrier'] as asked.\n- null_comparison [pass]: No =/<> comparison with NULL.\n- missing_values [skip]: Question states no missing-value policy.\n- units [fail]: shipping_dollars is in cents, but the question asks for dollars.\n- as_of [skip]: Question states no as-of date.\n- join_fanout [skip]: No SUM/AVG over joined base tables.\n- filter_literal_domain [skip]: No resolvable string equality filters.\n- date_range [skip]: Question states no date range.\n- average_grain [skip]: Question states no averaging grain.\n- result_sanity [pass]: 2 row(s), no NULLs."
+        }
+      ],
+      "response": {
+        "role": "assistant",
+        "content": "{\"verdict\": \"incorrect\", \"issues\": [{\"description\": \"The shipping_cost_cents column is in cents but the query returns the sum without converting to dollars.\", \"evidence\": \"The business definition states 'shipping_cost_cents is in cents' and the question asks for 'shipping cost in dollars'. The query sums cents directly without dividing by 100.\"}], \"explanation\": \"The query correctly groups by carrier and sums shipping costs, but fails to convert cents to dollars as required by the question.\", \"revised_sql\": \"SELECT carrier, SUM(shipping_cost_cents) / 100.0 AS shipping_dollars FROM shipments GROUP BY carrier ORDER BY carrier;\", \"confidence\": 0.95}"
+      },
+      "prompt_tokens": 1678,
+      "completion_tokens": 152,
+      "cost_usd": 0.0,
+      "latency_ms": 1600.1,
+      "temperature": 0.0,
+      "error": null
+    }
+  ],
+  "totals": {
+    "llm_calls": 1,
+    "prompt_tokens": 1678,
+    "completion_tokens": 152,
+    "cost_usd": 0.0,
+    "llm_latency_ms": 1600.1
+  }
+}

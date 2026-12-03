@@ -1,0 +1,89 @@
+{
+  "case_id": "case_041_average_customer_revenue",
+  "mode": "verify_repair",
+  "model": "nim-laguna-xs",
+  "model_id": "poolside/laguna-xs-2.1",
+  "question": "What was the average completed-order revenue per customer in each segment?",
+  "reviewed_sql": "WITH completed_orders AS (\n    SELECT o.order_id, o.customer_id\n    FROM orders o\n    WHERE o.status = 'completed'\n),\norder_revenue AS (\n    SELECT co.order_id, \n           SUM(oi.quantity * oi.unit_price) AS revenue\n    FROM completed_orders co\n    JOIN order_items oi ON co.order_id = oi.order_id\n    GROUP BY co.order_id\n),\ncustomer_avg_revenue AS (\n    SELECT c.segment, \n           co.customer_id,\n           AVG(orv.revenue) AS avg_order_revenue\n    FROM completed_orders co\n    JOIN customers c ON co.customer_id = c.customer_id\n    JOIN order_revenue orv ON co.order_id = orv.order_id\n    GROUP BY c.segment, co.customer_id\n)\nSELECT segment,\n       ROUND(AVG(avg_order_revenue), 2) AS avg_completed_order_revenue_per_customer\nFROM customer_avg_revenue\nGROUP BY segment\nORDER BY segment",
+  "output": {
+    "initial_sql": "WITH completed_orders AS (\n    SELECT o.order_id, o.customer_id\n    FROM orders o\n    WHERE o.status = 'completed'\n),\norder_revenue AS (\n    SELECT co.order_id, \n           SUM(oi.quantity * oi.unit_price) AS revenue\n    FROM completed_orders co\n    JOIN order_items oi ON co.order_id = oi.order_id\n    GROUP BY co.order_id\n),\ncustomer_avg_revenue AS (\n    SELECT c.segment, \n           co.customer_id,\n           AVG(orv.revenue) AS avg_order_revenue\n    FROM completed_orders co\n    JOIN customers c ON co.customer_id = c.customer_id\n    JOIN order_revenue orv ON co.order_id = orv.order_id\n    GROUP BY c.segment, co.customer_id\n)\nSELECT segment,\n       ROUND(AVG(avg_order_revenue), 2) AS avg_completed_order_revenue_per_customer\nFROM customer_avg_revenue\nGROUP BY segment\nORDER BY segment",
+    "final_sql": "WITH completed_orders AS (\n    SELECT o.order_id, o.customer_id\n    FROM orders o\n    WHERE o.status = 'completed'\n),\norder_revenue AS (\n    SELECT co.order_id, \n           SUM(oi.quantity * oi.unit_price) AS revenue\n    FROM completed_orders co\n    JOIN order_items oi ON co.order_id = oi.order_id\n    GROUP BY co.order_id\n),\ncustomer_total_revenue AS (\n    SELECT c.segment, \n           co.customer_id,\n           SUM(orv.revenue) AS total_revenue\n    FROM completed_orders co\n    JOIN customers c ON co.customer_id = c.customer_id\n    JOIN order_revenue orv ON co.order_id = orv.order_id\n    GROUP BY c.segment, co.customer_id\n)\nSELECT segment,\n       ROUND(AVG(total_revenue), 2) AS avg_completed_order_revenue_per_customer\nFROM customer_total_revenue\nGROUP BY segment\nORDER BY segment",
+    "initially_flagged": true,
+    "finally_flagged": false,
+    "repair_rounds": 1,
+    "rounds": [
+      {
+        "round": 0,
+        "sql": "WITH completed_orders AS (\n    SELECT o.order_id, o.customer_id\n    FROM orders o\n    WHERE o.status = 'completed'\n),\norder_revenue AS (\n    SELECT co.order_id, \n           SUM(oi.quantity * oi.unit_price) AS revenue\n    FROM completed_orders co\n    JOIN order_items oi ON co.order_id = oi.order_id\n    GROUP BY co.order_id\n),\ncustomer_avg_revenue AS (\n    SELECT c.segment, \n           co.customer_id,\n           AVG(orv.revenue) AS avg_order_revenue\n    FROM completed_orders co\n    JOIN customers c ON co.customer_id = c.customer_id\n    JOIN order_revenue orv ON co.order_id = orv.order_id\n    GROUP BY c.segment, co.customer_id\n)\nSELECT segment,\n       ROUND(AVG(avg_order_revenue), 2) AS avg_completed_order_revenue_per_customer\nFROM customer_avg_revenue\nGROUP BY segment\nORDER BY segment",
+        "flagged": true,
+        "failed_checks": [
+          {
+            "name": "average_grain",
+            "kind": "execution",
+            "status": "fail",
+            "evidence": "the average is taken over 5 rows for 4 distinct customer_id values, so it is per row, not per customer_id."
+          }
+        ],
+        "explanation": "The issue is that the query calculates the average of customer averages, which gives equal weight to each customer regardless of how many orders they have. The correct approach is to first calculate total revenue per customer (sum of all their completed order revenues), then average those totals across customers within each segment. I fixed this by computing total customer revenue in a CTE and then averaging those totals."
+      },
+      {
+        "round": 1,
+        "sql": "WITH completed_orders AS (\n    SELECT o.order_id, o.customer_id\n    FROM orders o\n    WHERE o.status = 'completed'\n),\norder_revenue AS (\n    SELECT co.order_id, \n           SUM(oi.quantity * oi.unit_price) AS revenue\n    FROM completed_orders co\n    JOIN order_items oi ON co.order_id = oi.order_id\n    GROUP BY co.order_id\n),\ncustomer_total_revenue AS (\n    SELECT c.segment, \n           co.customer_id,\n           SUM(orv.revenue) AS total_revenue\n    FROM completed_orders co\n    JOIN customers c ON co.customer_id = c.customer_id\n    JOIN order_revenue orv ON co.order_id = orv.order_id\n    GROUP BY c.segment, co.customer_id\n)\nSELECT segment,\n       ROUND(AVG(total_revenue), 2) AS avg_completed_order_revenue_per_customer\nFROM customer_total_revenue\nGROUP BY segment\nORDER BY segment",
+        "flagged": false,
+        "failed_checks": []
+      }
+    ],
+    "execution": {
+      "columns": [
+        "segment",
+        "avg_completed_order_revenue_per_customer"
+      ],
+      "rows": [
+        {
+          "segment": "Premium",
+          "avg_completed_order_revenue_per_customer": 75.0
+        },
+        {
+          "segment": "Standard",
+          "avg_completed_order_revenue_per_customer": 50.0
+        }
+      ],
+      "row_count": 2,
+      "truncated": false
+    }
+  },
+  "error": null,
+  "wall_time_ms": 16706.3,
+  "llm_calls": [
+    {
+      "stage": "repair",
+      "messages": [
+        {
+          "role": "system",
+          "content": "You are a careful data analyst. You answer questions about a DuckDB database by writing SQL. An automated verifier ran your query against the database and some of\nits checks failed. Each failed check states what it found in the data or the query.\n\nFix the query so it answers the question exactly. Address every failed check unless you are sure\nit does not apply to this question; if so, say why in the explanation and keep the query.\n\nRespond with a JSON object:\n{\"explanation\": \"<what was wrong and what you changed>\", \"sql\": \"<one corrected DuckDB SELECT statement>\"}"
+        },
+        {
+          "role": "user",
+          "content": "Schema:\n-- Business definitions (shown to the LLM with the schema):\n-- * revenue = gross item revenue, SUM(order_items.quantity * order_items.unit_price), before discounts.\n-- * order_discounts lists discounts applied to an order; an order can have several.\n-- * a share or rate is a fraction between 0 and 1; a percentage is between 0 and 100.\n-- * money columns are in dollars unless the column name says otherwise (shipping_cost_cents is in cents).\n-- * an order can be split into several shipments; delivered_date is NULL while a shipment is in transit.\n-- * customer_profiles columns are NULL when the value was never recorded.\n\nCREATE TABLE customers (\n    customer_id VARCHAR PRIMARY KEY,\n    customer_name VARCHAR NOT NULL,\n    segment VARCHAR NOT NULL,\n    region VARCHAR NOT NULL\n);\n\nCREATE TABLE products (\n    product_id VARCHAR PRIMARY KEY,\n    product_name VARCHAR NOT NULL,\n    category VARCHAR NOT NULL\n);\n\nCREATE TABLE orders (\n    order_id VARCHAR PRIMARY KEY,\n    customer_id VARCHAR NOT NULL,\n    order_date DATE NOT NULL,\n    status VARCHAR NOT NULL,\n    sales_channel VARCHAR NOT NULL,\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id)\n);\n\nCREATE TABLE order_discounts (\n    discount_id VARCHAR PRIMARY KEY,\n    order_id VARCHAR NOT NULL,\n    discount_code VARCHAR NOT NULL,\n    discount_amount DECIMAL(10, 2) NOT NULL,\n    FOREIGN KEY (order_id) REFERENCES orders(order_id)\n);\n\nCREATE TABLE order_items (\n    order_id VARCHAR NOT NULL,\n    customer_id VARCHAR NOT NULL,\n    product_id VARCHAR NOT NULL,\n    quantity INTEGER NOT NULL,\n    unit_price DECIMAL(10, 2) NOT NULL,\n    PRIMARY KEY (order_id, product_id),\n    FOREIGN KEY (order_id) REFERENCES orders(order_id),\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id),\n    FOREIGN KEY (product_id) REFERENCES products(product_id)\n);\n\nCREATE TABLE shipments (\n    shipment_id VARCHAR PRIMARY KEY,\n    order_id VARCHAR NOT NULL,\n    carrier VARCHAR NOT NULL,\n    shipped_date DATE NOT NULL,\n    delivered_date DATE,\n    shipping_cost_cents INTEGER NOT NULL,\n    FOREIGN KEY (order_id) REFERENCES orders(order_id)\n);\n\nCREATE TABLE customer_profiles (\n    customer_id VARCHAR PRIMARY KEY,\n    signup_channel VARCHAR,\n    age INTEGER,\n    newsletter BOOLEAN NOT NULL,\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id)\n);\n\nQuestion: What was the average completed-order revenue per customer in each segment?\n\nYour query:\nWITH completed_orders AS (\n    SELECT o.order_id, o.customer_id\n    FROM orders o\n    WHERE o.status = 'completed'\n),\norder_revenue AS (\n    SELECT co.order_id, \n           SUM(oi.quantity * oi.unit_price) AS revenue\n    FROM completed_orders co\n    JOIN order_items oi ON co.order_id = oi.order_id\n    GROUP BY co.order_id\n),\ncustomer_avg_revenue AS (\n    SELECT c.segment, \n           co.customer_id,\n           AVG(orv.revenue) AS avg_order_revenue\n    FROM completed_orders co\n    JOIN customers c ON co.customer_id = c.customer_id\n    JOIN order_revenue orv ON co.order_id = orv.order_id\n    GROUP BY c.segment, co.customer_id\n)\nSELECT segment,\n       ROUND(AVG(avg_order_revenue), 2) AS avg_completed_order_revenue_per_customer\nFROM customer_avg_revenue\nGROUP BY segment\nORDER BY segment\n\nResult:\n[{\"segment\": \"Premium\", \"avg_completed_order_revenue_per_customer\": 62.5}, {\"segment\": \"Standard\", \"avg_completed_order_revenue_per_customer\": 50.0}]\n\nFailed verifier checks:\n- average_grain: the average is taken over 5 rows for 4 distinct customer_id values, so it is per row, not per customer_id."
+        }
+      ],
+      "response": {
+        "role": "assistant",
+        "content": "{\"explanation\": \"The issue is that the query calculates the average of customer averages, which gives equal weight to each customer regardless of how many orders they have. The correct approach is to first calculate total revenue per customer (sum of all their completed order revenues), then average those totals across customers within each segment. I fixed this by computing total customer revenue in a CTE and then averaging those totals.\", \"sql\": \"WITH completed_orders AS (\\n    SELECT o.order_id, o.customer_id\\n    FROM orders o\\n    WHERE o.status = 'completed'\\n),\\norder_revenue AS (\\n    SELECT co.order_id, \\n           SUM(oi.quantity * oi.unit_price) AS revenue\\n    FROM completed_orders co\\n    JOIN order_items oi ON co.order_id = oi.order_id\\n    GROUP BY co.order_id\\n),\\ncustomer_total_revenue AS (\\n    SELECT c.segment, \\n           co.customer_id,\\n           SUM(orv.revenue) AS total_revenue\\n    FROM completed_orders co\\n    JOIN customers c ON co.customer_id = c.customer_id\\n    JOIN order_revenue orv ON co.order_id = orv.order_id\\n    GROUP BY c.segment, co.customer_id\\n)\\nSELECT segment,\\n       ROUND(AVG(total_revenue), 2) AS avg_completed_order_revenue_per_customer\\nFROM customer_total_revenue\\nGROUP BY segment\\nORDER BY segment\"}"
+      },
+      "prompt_tokens": 1018,
+      "completion_tokens": 308,
+      "cost_usd": 0.0,
+      "latency_ms": 2937.3,
+      "temperature": 0.0,
+      "error": null
+    }
+  ],
+  "totals": {
+    "llm_calls": 1,
+    "prompt_tokens": 1018,
+    "completion_tokens": 308,
+    "cost_usd": 0.0,
+    "llm_latency_ms": 2937.3
+  }
+}

@@ -1,0 +1,483 @@
+{
+  "case_id": "case_102_exists_subquery",
+  "mode": "critique_given_tools",
+  "model": "nim-step-5",
+  "model_id": "stepfun-ai/step-5-preview",
+  "question": "What is the total item revenue of completed orders that used at least one discount, by sales channel?",
+  "reviewed_sql": "SELECT o.sales_channel, SUM(oi.quantity * oi.unit_price) AS revenue FROM orders o JOIN order_items oi ON o.order_id = oi.order_id WHERE o.status = 'completed' AND EXISTS (SELECT 1 FROM order_discounts d WHERE d.order_id = o.order_id) GROUP BY o.sales_channel ORDER BY o.sales_channel;",
+  "output": {
+    "flagged": false,
+    "verdict": "correct",
+    "issues": [],
+    "explanation": "The query correctly computes gross item revenue (SUM(quantity * unit_price), before discounts per the business definition) for completed orders that have at least one discount, grouped by sales channel. The EXISTS subquery properly filters for discounted orders without duplicating rows for orders with multiple discounts (verified: a naive JOIN to order_discounts would inflate the online channel from 40.0 to 80.0). Join keys are correct, the status filter matches the population, grouping is at the sales_channel level, and there are no NULL or missing-item edge cases affecting the result.",
+    "revised_sql": null,
+    "confidence": 0.95,
+    "reviewed_execution": {
+      "columns": [
+        "sales_channel",
+        "revenue"
+      ],
+      "rows": [
+        {
+          "sales_channel": "online",
+          "revenue": 40.0
+        },
+        {
+          "sales_channel": "partner",
+          "revenue": 40.0
+        },
+        {
+          "sales_channel": "retail",
+          "revenue": 100.0
+        }
+      ],
+      "row_count": 3,
+      "truncated": false
+    },
+    "trace": [
+      {
+        "role": "critic",
+        "tool": "run_sql",
+        "arguments": {
+          "query": "SELECT o.sales_channel, SUM(oi.quantity * oi.unit_price) AS revenue\nFROM orders o\nJOIN order_items oi ON o.order_id = oi.order_id\nWHERE o.status = 'completed'\n  AND o.order_id IN (SELECT order_id FROM order_discounts)\nGROUP BY o.sales_channel\nORDER BY o.sales_channel;"
+        },
+        "result": {
+          "columns": [
+            "sales_channel",
+            "revenue"
+          ],
+          "rows": [
+            {
+              "sales_channel": "online",
+              "revenue": 40.0
+            },
+            {
+              "sales_channel": "partner",
+              "revenue": 40.0
+            },
+            {
+              "sales_channel": "retail",
+              "revenue": 100.0
+            }
+          ],
+          "row_count": 3,
+          "truncated": false
+        },
+        "latency_ms": 6.4
+      },
+      {
+        "role": "critic",
+        "tool": "run_sql",
+        "arguments": {
+          "query": "SELECT status, COUNT(*) FROM orders GROUP BY status;"
+        },
+        "result": {
+          "columns": [
+            "status",
+            "count_star()"
+          ],
+          "rows": [
+            {
+              "status": "cancelled",
+              "count_star()": 1
+            },
+            {
+              "status": "completed",
+              "count_star()": 5
+            }
+          ],
+          "row_count": 2,
+          "truncated": false
+        },
+        "latency_ms": 2.8
+      },
+      {
+        "role": "critic",
+        "tool": "run_sql",
+        "arguments": {
+          "query": "SELECT COUNT(*) AS orders_with_multiple_discounts FROM (\n  SELECT order_id FROM order_discounts GROUP BY order_id HAVING COUNT(*) > 1\n);"
+        },
+        "result": {
+          "columns": [
+            "orders_with_multiple_discounts"
+          ],
+          "rows": [
+            {
+              "orders_with_multiple_discounts": 1
+            }
+          ],
+          "row_count": 1,
+          "truncated": false
+        },
+        "latency_ms": 2.5
+      },
+      {
+        "role": "critic",
+        "tool": "run_sql",
+        "arguments": {
+          "query": "SELECT o.order_id, o.sales_channel, o.status\nFROM orders o\nWHERE o.status = 'completed'\n  AND o.order_id IN (SELECT order_id FROM order_discounts)\n  AND o.order_id NOT IN (SELECT order_id FROM order_items);"
+        },
+        "result": {
+          "columns": [],
+          "rows": [],
+          "row_count": 0,
+          "truncated": false
+        },
+        "latency_ms": 3.9
+      },
+      {
+        "role": "critic",
+        "tool": "run_sql",
+        "arguments": {
+          "query": "-- Compare EXISTS approach vs a naive JOIN to order_discounts (which would duplicate multi-discount orders)\nSELECT 'exists' AS method, o.sales_channel, SUM(oi.quantity * oi.unit_price) AS revenue\nFROM orders o\nJOIN order_items oi ON o.order_id = oi.order_id\nWHERE o.status = 'completed'\n  AND EXISTS (SELECT 1 FROM order_discounts d WHERE d.order_id = o.order_id)\nGROUP BY o.sales_channel\nUNION ALL\nSELECT 'naive_join' AS method, o.sales_channel, SUM(oi.quantity * oi.unit_price) AS revenue\nFROM orders o\nJOIN order_items oi ON o.order_id = oi.order_id\nJOIN order_discounts d ON d.order_id = o.order_id\nWHERE o.status = 'completed'\nGROUP BY o.sales_channel\nORDER BY sales_channel, method;"
+        },
+        "result": {
+          "columns": [
+            "method",
+            "sales_channel",
+            "revenue"
+          ],
+          "rows": [
+            {
+              "method": "exists",
+              "sales_channel": "online",
+              "revenue": 40.0
+            },
+            {
+              "method": "naive_join",
+              "sales_channel": "online",
+              "revenue": 80.0
+            },
+            {
+              "method": "exists",
+              "sales_channel": "partner",
+              "revenue": 40.0
+            },
+            {
+              "method": "naive_join",
+              "sales_channel": "partner",
+              "revenue": 40.0
+            },
+            {
+              "method": "exists",
+              "sales_channel": "retail",
+              "revenue": 100.0
+            },
+            {
+              "method": "naive_join",
+              "sales_channel": "retail",
+              "revenue": 100.0
+            }
+          ],
+          "row_count": 6,
+          "truncated": false
+        },
+        "latency_ms": 13.3
+      }
+    ]
+  },
+  "error": null,
+  "wall_time_ms": 69586.4,
+  "llm_calls": [
+    {
+      "stage": "critic",
+      "messages": [
+        {
+          "role": "system",
+          "content": "You are a careful data analyst. You answer questions about a DuckDB database by writing SQL. You are reviewing a SQL analysis written to answer a question.\n\nDecide whether the query computes exactly what the question asks. A query can run without errors\nand return plausible numbers while still being wrong, so judge its meaning, not just whether it\nruns. Equally, do not invent problems: if the query is correct, say so. Different but equivalent\nformulations (CTEs, subqueries, USING joins, positional GROUP BY, etc.) are correct.\nReview every part of the query against the question:\n- tables and join conditions: are the join keys right, and can any join duplicate rows that are then aggregated?\n- filters: does the set of rows match the population the question describes, including literal values and date boundaries?\n- grouping: is the result at the level the question asks for?\n- aggregation: is the right quantity computed, with the right numerator, denominator and unit of averaging?\n- NULLs and empty results: could they distort the answer?\n\nYou have tools to inspect the schema and data and to run read-only queries. Use them to test your doubts before deciding, then call submit_verdict."
+        },
+        {
+          "role": "user",
+          "content": "Schema:\nCREATE TABLE members (member_id VARCHAR PRIMARY KEY, name VARCHAR, tier VARCHAR);\nCREATE TABLE books (book_id VARCHAR PRIMARY KEY, title VARCHAR, genre VARCHAR);\nCREATE TABLE loans (loan_id VARCHAR PRIMARY KEY, member_id VARCHAR REFERENCES members(member_id),\n                    book_id VARCHAR REFERENCES books(book_id), loan_date DATE, returned BOOLEAN);\n\nQuestion: How many loans has each member tier made?\n\nSQL:\nSELECT m.tier, COUNT(*) AS loans FROM members m JOIN loans l USING (member_id) GROUP BY 1;\n\nResult:\n[{\"tier\": \"gold\", \"loans\": 14}, {\"tier\": \"standard\", \"loans\": 31}]"
+        },
+        {
+          "role": "assistant",
+          "content": "{\"verdict\": \"correct\", \"issues\": [], \"explanation\": \"Each loan joins to exactly one member, so counting joined rows per tier counts loans per tier.\", \"revised_sql\": null, \"confidence\": 0.9}"
+        },
+        {
+          "role": "user",
+          "content": "Schema:\nCREATE TABLE members (member_id VARCHAR PRIMARY KEY, name VARCHAR, tier VARCHAR);\nCREATE TABLE books (book_id VARCHAR PRIMARY KEY, title VARCHAR, genre VARCHAR);\nCREATE TABLE loans (loan_id VARCHAR PRIMARY KEY, member_id VARCHAR REFERENCES members(member_id),\n                    book_id VARCHAR REFERENCES books(book_id), loan_date DATE, returned BOOLEAN);\n\nQuestion: What are the 3 most borrowed books?\n\nSQL:\nSELECT b.title, COUNT(*) AS loans FROM loans l JOIN books b ON l.book_id = b.book_id GROUP BY b.title ORDER BY loans DESC;\n\nResult:\n[{\"title\": \"Dune\", \"loans\": 9}, {\"title\": \"Emma\", \"loans\": 7}, {\"title\": \"Ulysses\", \"loans\": 6}, {\"title\": \"Beloved\", \"loans\": 4}]"
+        },
+        {
+          "role": "assistant",
+          "content": "{\"verdict\": \"incorrect\", \"issues\": [{\"description\": \"The question asks for the top 3 books but the query returns every book.\", \"evidence\": \"There is no LIMIT 3; the result has 4 rows.\"}], \"explanation\": \"Ranking is right but the result is not restricted to three books.\", \"revised_sql\": \"SELECT b.title, COUNT(*) AS loans FROM loans l JOIN books b ON l.book_id = b.book_id GROUP BY b.title ORDER BY loans DESC LIMIT 3;\", \"confidence\": 0.95}"
+        },
+        {
+          "role": "user",
+          "content": "Schema:\n-- Business definitions (shown to the LLM with the schema):\n-- * revenue = gross item revenue, SUM(order_items.quantity * order_items.unit_price), before discounts.\n-- * order_discounts lists discounts applied to an order; an order can have several.\n-- * a share or rate is a fraction between 0 and 1; a percentage is between 0 and 100.\n-- * money columns are in dollars unless the column name says otherwise (shipping_cost_cents is in cents).\n-- * an order can be split into several shipments; delivered_date is NULL while a shipment is in transit.\n-- * customer_profiles columns are NULL when the value was never recorded.\n\nCREATE TABLE customers (\n    customer_id VARCHAR PRIMARY KEY,\n    customer_name VARCHAR NOT NULL,\n    segment VARCHAR NOT NULL,\n    region VARCHAR NOT NULL\n);\n\nCREATE TABLE products (\n    product_id VARCHAR PRIMARY KEY,\n    product_name VARCHAR NOT NULL,\n    category VARCHAR NOT NULL\n);\n\nCREATE TABLE orders (\n    order_id VARCHAR PRIMARY KEY,\n    customer_id VARCHAR NOT NULL,\n    order_date DATE NOT NULL,\n    status VARCHAR NOT NULL,\n    sales_channel VARCHAR NOT NULL,\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id)\n);\n\nCREATE TABLE order_discounts (\n    discount_id VARCHAR PRIMARY KEY,\n    order_id VARCHAR NOT NULL,\n    discount_code VARCHAR NOT NULL,\n    discount_amount DECIMAL(10, 2) NOT NULL,\n    FOREIGN KEY (order_id) REFERENCES orders(order_id)\n);\n\nCREATE TABLE order_items (\n    order_id VARCHAR NOT NULL,\n    customer_id VARCHAR NOT NULL,\n    product_id VARCHAR NOT NULL,\n    quantity INTEGER NOT NULL,\n    unit_price DECIMAL(10, 2) NOT NULL,\n    PRIMARY KEY (order_id, product_id),\n    FOREIGN KEY (order_id) REFERENCES orders(order_id),\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id),\n    FOREIGN KEY (product_id) REFERENCES products(product_id)\n);\n\nCREATE TABLE shipments (\n    shipment_id VARCHAR PRIMARY KEY,\n    order_id VARCHAR NOT NULL,\n    carrier VARCHAR NOT NULL,\n    shipped_date DATE NOT NULL,\n    delivered_date DATE,\n    shipping_cost_cents INTEGER NOT NULL,\n    FOREIGN KEY (order_id) REFERENCES orders(order_id)\n);\n\nCREATE TABLE customer_profiles (\n    customer_id VARCHAR PRIMARY KEY,\n    signup_channel VARCHAR,\n    age INTEGER,\n    newsletter BOOLEAN NOT NULL,\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id)\n);\n\nQuestion: What is the total item revenue of completed orders that used at least one discount, by sales channel?\n\nSQL:\nSELECT o.sales_channel, SUM(oi.quantity * oi.unit_price) AS revenue FROM orders o JOIN order_items oi ON o.order_id = oi.order_id WHERE o.status = 'completed' AND EXISTS (SELECT 1 FROM order_discounts d WHERE d.order_id = o.order_id) GROUP BY o.sales_channel ORDER BY o.sales_channel;\n\nResult:\n[{\"sales_channel\": \"online\", \"revenue\": 40.0}, {\"sales_channel\": \"partner\", \"revenue\": 40.0}, {\"sales_channel\": \"retail\", \"revenue\": 100.0}]"
+        }
+      ],
+      "response": {
+        "role": "assistant",
+        "content": "I'll analyze this query carefully against the question and business definitions.\n\n**Question:** Total item revenue of completed orders that used at least one discount, by sales channel.\n\nLet me verify the key components against the data.",
+        "tool_calls": [
+          {
+            "id": "call-9cb341d9-f29d-4ff4-8bfd-d3dee87260d8",
+            "type": "function",
+            "function": {
+              "name": "run_sql",
+              "arguments": "{\"query\":\"SELECT o.sales_channel, SUM(oi.quantity * oi.unit_price) AS revenue\\nFROM orders o\\nJOIN order_items oi ON o.order_id = oi.order_id\\nWHERE o.status = 'completed'\\n  AND o.order_id IN (SELECT order_id FROM order_discounts)\\nGROUP BY o.sales_channel\\nORDER BY o.sales_channel;\"}"
+            }
+          },
+          {
+            "id": "call-dfa2237f-93c4-4c85-8765-8cdd28dfd14b",
+            "type": "function",
+            "function": {
+              "name": "run_sql",
+              "arguments": "{\"query\":\"SELECT status, COUNT(*) FROM orders GROUP BY status;\"}"
+            }
+          },
+          {
+            "id": "call-295788bd-9eb5-4899-9535-6d93ecac9274",
+            "type": "function",
+            "function": {
+              "name": "run_sql",
+              "arguments": "{\"query\":\"SELECT COUNT(*) AS orders_with_multiple_discounts FROM (\\n  SELECT order_id FROM order_discounts GROUP BY order_id HAVING COUNT(*) > 1\\n);\"}"
+            }
+          }
+        ]
+      },
+      "prompt_tokens": 1981,
+      "completion_tokens": 1464,
+      "cost_usd": 0.0,
+      "latency_ms": 30670.3,
+      "temperature": 0.0,
+      "error": null
+    },
+    {
+      "stage": "critic",
+      "messages": [
+        {
+          "role": "system",
+          "content": "You are a careful data analyst. You answer questions about a DuckDB database by writing SQL. You are reviewing a SQL analysis written to answer a question.\n\nDecide whether the query computes exactly what the question asks. A query can run without errors\nand return plausible numbers while still being wrong, so judge its meaning, not just whether it\nruns. Equally, do not invent problems: if the query is correct, say so. Different but equivalent\nformulations (CTEs, subqueries, USING joins, positional GROUP BY, etc.) are correct.\nReview every part of the query against the question:\n- tables and join conditions: are the join keys right, and can any join duplicate rows that are then aggregated?\n- filters: does the set of rows match the population the question describes, including literal values and date boundaries?\n- grouping: is the result at the level the question asks for?\n- aggregation: is the right quantity computed, with the right numerator, denominator and unit of averaging?\n- NULLs and empty results: could they distort the answer?\n\nYou have tools to inspect the schema and data and to run read-only queries. Use them to test your doubts before deciding, then call submit_verdict."
+        },
+        {
+          "role": "user",
+          "content": "Schema:\nCREATE TABLE members (member_id VARCHAR PRIMARY KEY, name VARCHAR, tier VARCHAR);\nCREATE TABLE books (book_id VARCHAR PRIMARY KEY, title VARCHAR, genre VARCHAR);\nCREATE TABLE loans (loan_id VARCHAR PRIMARY KEY, member_id VARCHAR REFERENCES members(member_id),\n                    book_id VARCHAR REFERENCES books(book_id), loan_date DATE, returned BOOLEAN);\n\nQuestion: How many loans has each member tier made?\n\nSQL:\nSELECT m.tier, COUNT(*) AS loans FROM members m JOIN loans l USING (member_id) GROUP BY 1;\n\nResult:\n[{\"tier\": \"gold\", \"loans\": 14}, {\"tier\": \"standard\", \"loans\": 31}]"
+        },
+        {
+          "role": "assistant",
+          "content": "{\"verdict\": \"correct\", \"issues\": [], \"explanation\": \"Each loan joins to exactly one member, so counting joined rows per tier counts loans per tier.\", \"revised_sql\": null, \"confidence\": 0.9}"
+        },
+        {
+          "role": "user",
+          "content": "Schema:\nCREATE TABLE members (member_id VARCHAR PRIMARY KEY, name VARCHAR, tier VARCHAR);\nCREATE TABLE books (book_id VARCHAR PRIMARY KEY, title VARCHAR, genre VARCHAR);\nCREATE TABLE loans (loan_id VARCHAR PRIMARY KEY, member_id VARCHAR REFERENCES members(member_id),\n                    book_id VARCHAR REFERENCES books(book_id), loan_date DATE, returned BOOLEAN);\n\nQuestion: What are the 3 most borrowed books?\n\nSQL:\nSELECT b.title, COUNT(*) AS loans FROM loans l JOIN books b ON l.book_id = b.book_id GROUP BY b.title ORDER BY loans DESC;\n\nResult:\n[{\"title\": \"Dune\", \"loans\": 9}, {\"title\": \"Emma\", \"loans\": 7}, {\"title\": \"Ulysses\", \"loans\": 6}, {\"title\": \"Beloved\", \"loans\": 4}]"
+        },
+        {
+          "role": "assistant",
+          "content": "{\"verdict\": \"incorrect\", \"issues\": [{\"description\": \"The question asks for the top 3 books but the query returns every book.\", \"evidence\": \"There is no LIMIT 3; the result has 4 rows.\"}], \"explanation\": \"Ranking is right but the result is not restricted to three books.\", \"revised_sql\": \"SELECT b.title, COUNT(*) AS loans FROM loans l JOIN books b ON l.book_id = b.book_id GROUP BY b.title ORDER BY loans DESC LIMIT 3;\", \"confidence\": 0.95}"
+        },
+        {
+          "role": "user",
+          "content": "Schema:\n-- Business definitions (shown to the LLM with the schema):\n-- * revenue = gross item revenue, SUM(order_items.quantity * order_items.unit_price), before discounts.\n-- * order_discounts lists discounts applied to an order; an order can have several.\n-- * a share or rate is a fraction between 0 and 1; a percentage is between 0 and 100.\n-- * money columns are in dollars unless the column name says otherwise (shipping_cost_cents is in cents).\n-- * an order can be split into several shipments; delivered_date is NULL while a shipment is in transit.\n-- * customer_profiles columns are NULL when the value was never recorded.\n\nCREATE TABLE customers (\n    customer_id VARCHAR PRIMARY KEY,\n    customer_name VARCHAR NOT NULL,\n    segment VARCHAR NOT NULL,\n    region VARCHAR NOT NULL\n);\n\nCREATE TABLE products (\n    product_id VARCHAR PRIMARY KEY,\n    product_name VARCHAR NOT NULL,\n    category VARCHAR NOT NULL\n);\n\nCREATE TABLE orders (\n    order_id VARCHAR PRIMARY KEY,\n    customer_id VARCHAR NOT NULL,\n    order_date DATE NOT NULL,\n    status VARCHAR NOT NULL,\n    sales_channel VARCHAR NOT NULL,\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id)\n);\n\nCREATE TABLE order_discounts (\n    discount_id VARCHAR PRIMARY KEY,\n    order_id VARCHAR NOT NULL,\n    discount_code VARCHAR NOT NULL,\n    discount_amount DECIMAL(10, 2) NOT NULL,\n    FOREIGN KEY (order_id) REFERENCES orders(order_id)\n);\n\nCREATE TABLE order_items (\n    order_id VARCHAR NOT NULL,\n    customer_id VARCHAR NOT NULL,\n    product_id VARCHAR NOT NULL,\n    quantity INTEGER NOT NULL,\n    unit_price DECIMAL(10, 2) NOT NULL,\n    PRIMARY KEY (order_id, product_id),\n    FOREIGN KEY (order_id) REFERENCES orders(order_id),\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id),\n    FOREIGN KEY (product_id) REFERENCES products(product_id)\n);\n\nCREATE TABLE shipments (\n    shipment_id VARCHAR PRIMARY KEY,\n    order_id VARCHAR NOT NULL,\n    carrier VARCHAR NOT NULL,\n    shipped_date DATE NOT NULL,\n    delivered_date DATE,\n    shipping_cost_cents INTEGER NOT NULL,\n    FOREIGN KEY (order_id) REFERENCES orders(order_id)\n);\n\nCREATE TABLE customer_profiles (\n    customer_id VARCHAR PRIMARY KEY,\n    signup_channel VARCHAR,\n    age INTEGER,\n    newsletter BOOLEAN NOT NULL,\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id)\n);\n\nQuestion: What is the total item revenue of completed orders that used at least one discount, by sales channel?\n\nSQL:\nSELECT o.sales_channel, SUM(oi.quantity * oi.unit_price) AS revenue FROM orders o JOIN order_items oi ON o.order_id = oi.order_id WHERE o.status = 'completed' AND EXISTS (SELECT 1 FROM order_discounts d WHERE d.order_id = o.order_id) GROUP BY o.sales_channel ORDER BY o.sales_channel;\n\nResult:\n[{\"sales_channel\": \"online\", \"revenue\": 40.0}, {\"sales_channel\": \"partner\", \"revenue\": 40.0}, {\"sales_channel\": \"retail\", \"revenue\": 100.0}]"
+        },
+        {
+          "role": "assistant",
+          "content": "I'll analyze this query carefully against the question and business definitions.\n\n**Question:** Total item revenue of completed orders that used at least one discount, by sales channel.\n\nLet me verify the key components against the data.",
+          "tool_calls": [
+            {
+              "id": "call-9cb341d9-f29d-4ff4-8bfd-d3dee87260d8",
+              "type": "function",
+              "function": {
+                "name": "run_sql",
+                "arguments": "{\"query\":\"SELECT o.sales_channel, SUM(oi.quantity * oi.unit_price) AS revenue\\nFROM orders o\\nJOIN order_items oi ON o.order_id = oi.order_id\\nWHERE o.status = 'completed'\\n  AND o.order_id IN (SELECT order_id FROM order_discounts)\\nGROUP BY o.sales_channel\\nORDER BY o.sales_channel;\"}"
+              }
+            },
+            {
+              "id": "call-dfa2237f-93c4-4c85-8765-8cdd28dfd14b",
+              "type": "function",
+              "function": {
+                "name": "run_sql",
+                "arguments": "{\"query\":\"SELECT status, COUNT(*) FROM orders GROUP BY status;\"}"
+              }
+            },
+            {
+              "id": "call-295788bd-9eb5-4899-9535-6d93ecac9274",
+              "type": "function",
+              "function": {
+                "name": "run_sql",
+                "arguments": "{\"query\":\"SELECT COUNT(*) AS orders_with_multiple_discounts FROM (\\n  SELECT order_id FROM order_discounts GROUP BY order_id HAVING COUNT(*) > 1\\n);\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call-9cb341d9-f29d-4ff4-8bfd-d3dee87260d8",
+          "content": "{\"columns\": [\"sales_channel\", \"revenue\"], \"rows\": [{\"sales_channel\": \"online\", \"revenue\": 40.0}, {\"sales_channel\": \"partner\", \"revenue\": 40.0}, {\"sales_channel\": \"retail\", \"revenue\": 100.0}], \"row_count\": 3, \"truncated\": false}"
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call-dfa2237f-93c4-4c85-8765-8cdd28dfd14b",
+          "content": "{\"columns\": [\"status\", \"count_star()\"], \"rows\": [{\"status\": \"cancelled\", \"count_star()\": 1}, {\"status\": \"completed\", \"count_star()\": 5}], \"row_count\": 2, \"truncated\": false}"
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call-295788bd-9eb5-4899-9535-6d93ecac9274",
+          "content": "{\"columns\": [\"orders_with_multiple_discounts\"], \"rows\": [{\"orders_with_multiple_discounts\": 1}], \"row_count\": 1, \"truncated\": false}"
+        }
+      ],
+      "response": {
+        "role": "assistant",
+        "content": "Let me verify a potential edge case: completed discounted orders with no order_items, and confirm the EXISTS approach avoids discount-join duplication.",
+        "tool_calls": [
+          {
+            "id": "call-9c41e377-08ae-42ee-b042-6a10c5c1d603",
+            "type": "function",
+            "function": {
+              "name": "run_sql",
+              "arguments": "{\"query\":\"SELECT o.order_id, o.sales_channel, o.status\\nFROM orders o\\nWHERE o.status = 'completed'\\n  AND o.order_id IN (SELECT order_id FROM order_discounts)\\n  AND o.order_id NOT IN (SELECT order_id FROM order_items);\"}"
+            }
+          },
+          {
+            "id": "call-9d3a73d0-300e-4071-955b-4a4bf66351c9",
+            "type": "function",
+            "function": {
+              "name": "run_sql",
+              "arguments": "{\"query\":\"-- Compare EXISTS approach vs a naive JOIN to order_discounts (which would duplicate multi-discount orders)\\nSELECT 'exists' AS method, o.sales_channel, SUM(oi.quantity * oi.unit_price) AS revenue\\nFROM orders o\\nJOIN order_items oi ON o.order_id = oi.order_id\\nWHERE o.status = 'completed'\\n  AND EXISTS (SELECT 1 FROM order_discounts d WHERE d.order_id = o.order_id)\\nGROUP BY o.sales_channel\\nUNION ALL\\nSELECT 'naive_join' AS method, o.sales_channel, SUM(oi.quantity * oi.unit_price) AS revenue\\nFROM orders o\\nJOIN order_items oi ON o.order_id = oi.order_id\\nJOIN order_discounts d ON d.order_id = o.order_id\\nWHERE o.status = 'completed'\\nGROUP BY o.sales_channel\\nORDER BY sales_channel, method;\"}"
+            }
+          }
+        ]
+      },
+      "prompt_tokens": 2424,
+      "completion_tokens": 735,
+      "cost_usd": 0.0,
+      "latency_ms": 12770.1,
+      "temperature": 0.0,
+      "error": null
+    },
+    {
+      "stage": "critic",
+      "messages": [
+        {
+          "role": "system",
+          "content": "You are a careful data analyst. You answer questions about a DuckDB database by writing SQL. You are reviewing a SQL analysis written to answer a question.\n\nDecide whether the query computes exactly what the question asks. A query can run without errors\nand return plausible numbers while still being wrong, so judge its meaning, not just whether it\nruns. Equally, do not invent problems: if the query is correct, say so. Different but equivalent\nformulations (CTEs, subqueries, USING joins, positional GROUP BY, etc.) are correct.\nReview every part of the query against the question:\n- tables and join conditions: are the join keys right, and can any join duplicate rows that are then aggregated?\n- filters: does the set of rows match the population the question describes, including literal values and date boundaries?\n- grouping: is the result at the level the question asks for?\n- aggregation: is the right quantity computed, with the right numerator, denominator and unit of averaging?\n- NULLs and empty results: could they distort the answer?\n\nYou have tools to inspect the schema and data and to run read-only queries. Use them to test your doubts before deciding, then call submit_verdict."
+        },
+        {
+          "role": "user",
+          "content": "Schema:\nCREATE TABLE members (member_id VARCHAR PRIMARY KEY, name VARCHAR, tier VARCHAR);\nCREATE TABLE books (book_id VARCHAR PRIMARY KEY, title VARCHAR, genre VARCHAR);\nCREATE TABLE loans (loan_id VARCHAR PRIMARY KEY, member_id VARCHAR REFERENCES members(member_id),\n                    book_id VARCHAR REFERENCES books(book_id), loan_date DATE, returned BOOLEAN);\n\nQuestion: How many loans has each member tier made?\n\nSQL:\nSELECT m.tier, COUNT(*) AS loans FROM members m JOIN loans l USING (member_id) GROUP BY 1;\n\nResult:\n[{\"tier\": \"gold\", \"loans\": 14}, {\"tier\": \"standard\", \"loans\": 31}]"
+        },
+        {
+          "role": "assistant",
+          "content": "{\"verdict\": \"correct\", \"issues\": [], \"explanation\": \"Each loan joins to exactly one member, so counting joined rows per tier counts loans per tier.\", \"revised_sql\": null, \"confidence\": 0.9}"
+        },
+        {
+          "role": "user",
+          "content": "Schema:\nCREATE TABLE members (member_id VARCHAR PRIMARY KEY, name VARCHAR, tier VARCHAR);\nCREATE TABLE books (book_id VARCHAR PRIMARY KEY, title VARCHAR, genre VARCHAR);\nCREATE TABLE loans (loan_id VARCHAR PRIMARY KEY, member_id VARCHAR REFERENCES members(member_id),\n                    book_id VARCHAR REFERENCES books(book_id), loan_date DATE, returned BOOLEAN);\n\nQuestion: What are the 3 most borrowed books?\n\nSQL:\nSELECT b.title, COUNT(*) AS loans FROM loans l JOIN books b ON l.book_id = b.book_id GROUP BY b.title ORDER BY loans DESC;\n\nResult:\n[{\"title\": \"Dune\", \"loans\": 9}, {\"title\": \"Emma\", \"loans\": 7}, {\"title\": \"Ulysses\", \"loans\": 6}, {\"title\": \"Beloved\", \"loans\": 4}]"
+        },
+        {
+          "role": "assistant",
+          "content": "{\"verdict\": \"incorrect\", \"issues\": [{\"description\": \"The question asks for the top 3 books but the query returns every book.\", \"evidence\": \"There is no LIMIT 3; the result has 4 rows.\"}], \"explanation\": \"Ranking is right but the result is not restricted to three books.\", \"revised_sql\": \"SELECT b.title, COUNT(*) AS loans FROM loans l JOIN books b ON l.book_id = b.book_id GROUP BY b.title ORDER BY loans DESC LIMIT 3;\", \"confidence\": 0.95}"
+        },
+        {
+          "role": "user",
+          "content": "Schema:\n-- Business definitions (shown to the LLM with the schema):\n-- * revenue = gross item revenue, SUM(order_items.quantity * order_items.unit_price), before discounts.\n-- * order_discounts lists discounts applied to an order; an order can have several.\n-- * a share or rate is a fraction between 0 and 1; a percentage is between 0 and 100.\n-- * money columns are in dollars unless the column name says otherwise (shipping_cost_cents is in cents).\n-- * an order can be split into several shipments; delivered_date is NULL while a shipment is in transit.\n-- * customer_profiles columns are NULL when the value was never recorded.\n\nCREATE TABLE customers (\n    customer_id VARCHAR PRIMARY KEY,\n    customer_name VARCHAR NOT NULL,\n    segment VARCHAR NOT NULL,\n    region VARCHAR NOT NULL\n);\n\nCREATE TABLE products (\n    product_id VARCHAR PRIMARY KEY,\n    product_name VARCHAR NOT NULL,\n    category VARCHAR NOT NULL\n);\n\nCREATE TABLE orders (\n    order_id VARCHAR PRIMARY KEY,\n    customer_id VARCHAR NOT NULL,\n    order_date DATE NOT NULL,\n    status VARCHAR NOT NULL,\n    sales_channel VARCHAR NOT NULL,\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id)\n);\n\nCREATE TABLE order_discounts (\n    discount_id VARCHAR PRIMARY KEY,\n    order_id VARCHAR NOT NULL,\n    discount_code VARCHAR NOT NULL,\n    discount_amount DECIMAL(10, 2) NOT NULL,\n    FOREIGN KEY (order_id) REFERENCES orders(order_id)\n);\n\nCREATE TABLE order_items (\n    order_id VARCHAR NOT NULL,\n    customer_id VARCHAR NOT NULL,\n    product_id VARCHAR NOT NULL,\n    quantity INTEGER NOT NULL,\n    unit_price DECIMAL(10, 2) NOT NULL,\n    PRIMARY KEY (order_id, product_id),\n    FOREIGN KEY (order_id) REFERENCES orders(order_id),\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id),\n    FOREIGN KEY (product_id) REFERENCES products(product_id)\n);\n\nCREATE TABLE shipments (\n    shipment_id VARCHAR PRIMARY KEY,\n    order_id VARCHAR NOT NULL,\n    carrier VARCHAR NOT NULL,\n    shipped_date DATE NOT NULL,\n    delivered_date DATE,\n    shipping_cost_cents INTEGER NOT NULL,\n    FOREIGN KEY (order_id) REFERENCES orders(order_id)\n);\n\nCREATE TABLE customer_profiles (\n    customer_id VARCHAR PRIMARY KEY,\n    signup_channel VARCHAR,\n    age INTEGER,\n    newsletter BOOLEAN NOT NULL,\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id)\n);\n\nQuestion: What is the total item revenue of completed orders that used at least one discount, by sales channel?\n\nSQL:\nSELECT o.sales_channel, SUM(oi.quantity * oi.unit_price) AS revenue FROM orders o JOIN order_items oi ON o.order_id = oi.order_id WHERE o.status = 'completed' AND EXISTS (SELECT 1 FROM order_discounts d WHERE d.order_id = o.order_id) GROUP BY o.sales_channel ORDER BY o.sales_channel;\n\nResult:\n[{\"sales_channel\": \"online\", \"revenue\": 40.0}, {\"sales_channel\": \"partner\", \"revenue\": 40.0}, {\"sales_channel\": \"retail\", \"revenue\": 100.0}]"
+        },
+        {
+          "role": "assistant",
+          "content": "I'll analyze this query carefully against the question and business definitions.\n\n**Question:** Total item revenue of completed orders that used at least one discount, by sales channel.\n\nLet me verify the key components against the data.",
+          "tool_calls": [
+            {
+              "id": "call-9cb341d9-f29d-4ff4-8bfd-d3dee87260d8",
+              "type": "function",
+              "function": {
+                "name": "run_sql",
+                "arguments": "{\"query\":\"SELECT o.sales_channel, SUM(oi.quantity * oi.unit_price) AS revenue\\nFROM orders o\\nJOIN order_items oi ON o.order_id = oi.order_id\\nWHERE o.status = 'completed'\\n  AND o.order_id IN (SELECT order_id FROM order_discounts)\\nGROUP BY o.sales_channel\\nORDER BY o.sales_channel;\"}"
+              }
+            },
+            {
+              "id": "call-dfa2237f-93c4-4c85-8765-8cdd28dfd14b",
+              "type": "function",
+              "function": {
+                "name": "run_sql",
+                "arguments": "{\"query\":\"SELECT status, COUNT(*) FROM orders GROUP BY status;\"}"
+              }
+            },
+            {
+              "id": "call-295788bd-9eb5-4899-9535-6d93ecac9274",
+              "type": "function",
+              "function": {
+                "name": "run_sql",
+                "arguments": "{\"query\":\"SELECT COUNT(*) AS orders_with_multiple_discounts FROM (\\n  SELECT order_id FROM order_discounts GROUP BY order_id HAVING COUNT(*) > 1\\n);\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call-9cb341d9-f29d-4ff4-8bfd-d3dee87260d8",
+          "content": "{\"columns\": [\"sales_channel\", \"revenue\"], \"rows\": [{\"sales_channel\": \"online\", \"revenue\": 40.0}, {\"sales_channel\": \"partner\", \"revenue\": 40.0}, {\"sales_channel\": \"retail\", \"revenue\": 100.0}], \"row_count\": 3, \"truncated\": false}"
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call-dfa2237f-93c4-4c85-8765-8cdd28dfd14b",
+          "content": "{\"columns\": [\"status\", \"count_star()\"], \"rows\": [{\"status\": \"cancelled\", \"count_star()\": 1}, {\"status\": \"completed\", \"count_star()\": 5}], \"row_count\": 2, \"truncated\": false}"
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call-295788bd-9eb5-4899-9535-6d93ecac9274",
+          "content": "{\"columns\": [\"orders_with_multiple_discounts\"], \"rows\": [{\"orders_with_multiple_discounts\": 1}], \"row_count\": 1, \"truncated\": false}"
+        },
+        {
+          "role": "assistant",
+          "content": "Let me verify a potential edge case: completed discounted orders with no order_items, and confirm the EXISTS approach avoids discount-join duplication.",
+          "tool_calls": [
+            {
+              "id": "call-9c41e377-08ae-42ee-b042-6a10c5c1d603",
+              "type": "function",
+              "function": {
+                "name": "run_sql",
+                "arguments": "{\"query\":\"SELECT o.order_id, o.sales_channel, o.status\\nFROM orders o\\nWHERE o.status = 'completed'\\n  AND o.order_id IN (SELECT order_id FROM order_discounts)\\n  AND o.order_id NOT IN (SELECT order_id FROM order_items);\"}"
+              }
+            },
+            {
+              "id": "call-9d3a73d0-300e-4071-955b-4a4bf66351c9",
+              "type": "function",
+              "function": {
+                "name": "run_sql",
+                "arguments": "{\"query\":\"-- Compare EXISTS approach vs a naive JOIN to order_discounts (which would duplicate multi-discount orders)\\nSELECT 'exists' AS method, o.sales_channel, SUM(oi.quantity * oi.unit_price) AS revenue\\nFROM orders o\\nJOIN order_items oi ON o.order_id = oi.order_id\\nWHERE o.status = 'completed'\\n  AND EXISTS (SELECT 1 FROM order_discounts d WHERE d.order_id = o.order_id)\\nGROUP BY o.sales_channel\\nUNION ALL\\nSELECT 'naive_join' AS method, o.sales_channel, SUM(oi.quantity * oi.unit_price) AS revenue\\nFROM orders o\\nJOIN order_items oi ON o.order_id = oi.order_id\\nJOIN order_discounts d ON d.order_id = o.order_id\\nWHERE o.status = 'completed'\\nGROUP BY o.sales_channel\\nORDER BY sales_channel, method;\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call-9c41e377-08ae-42ee-b042-6a10c5c1d603",
+          "content": "{\"columns\": [], \"rows\": [], \"row_count\": 0, \"truncated\": false}"
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call-9d3a73d0-300e-4071-955b-4a4bf66351c9",
+          "content": "{\"columns\": [\"method\", \"sales_channel\", \"revenue\"], \"rows\": [{\"method\": \"exists\", \"sales_channel\": \"online\", \"revenue\": 40.0}, {\"method\": \"naive_join\", \"sales_channel\": \"online\", \"revenue\": 80.0}, {\"method\": \"exists\", \"sales_channel\": \"partner\", \"revenue\": 40.0}, {\"method\": \"naive_join\", \"sales_channel\": \"partner\", \"revenue\": 40.0}, {\"method\": \"exists\", \"sales_channel\": \"retail\", \"revenue\": 100.0}, {\"method\": \"naive_join\", \"sales_channel\": \"retail\", \"revenue\": 100.0}], \"row_count\": 6, \"truncated\": false}"
+        }
+      ],
+      "response": {
+        "role": "assistant",
+        "content": "The query is correct. Let me confirm my analysis:\n\n**Verification results:**\n\n1. **Revenue definition** \u2713 \u2014 The business definition states revenue = `SUM(order_items.quantity * order_items.unit_price)`, before discounts. The query computes exactly this, and does not subtract discount amounts (correct, since revenue is defined as gross/before discounts).\n\n2. **Filter: completed orders** \u2713 \u2014 `o.status = 'completed'` matches the population. There are 5 completed orders in the data.\n\n3. **Filter: at least one discount** \u2713 \u2014 The `EXISTS` subquery correctly identifies orders with \u22651 discount. Critically, this avoids the row-duplication trap: one order has multiple discounts, and a naive `JOIN order_discounts` would double-count that order's revenue. My comparison confirms this \u2014 the naive join yields 80.0 for \"online\" vs. the correct 40.0 from the EXISTS approach.\n\n4. **Join keys** \u2713 \u2014 `orders` to `order_items` on `order_id` is correct; each item row belongs to exactly one order, so no duplication inflates the sum.\n\n5. **Grouping** \u2713 \u2014 Grouped by `o.sales_channel`, which is the level the question asks for.\n\n6. **NULLs / empty results** \u2713 \u2014 `quantity` and `unit_price` are `NOT NULL`, so no NULL arithmetic. I also checked for completed discounted orders with no order_items (which would be silently dropped by the inner join) \u2014 there are none, so no orders are missing from the totals.\n\nThe query computes exactly what the question asks.",
+        "tool_calls": [
+          {
+            "id": "call-170032cb-d3a1-45ce-8929-04e167ca5ce6",
+            "type": "function",
+            "function": {
+              "name": "submit_verdict",
+              "arguments": "{\"verdict\":\"correct\",\"issues\":[],\"explanation\":\"The query correctly computes gross item revenue (SUM(quantity * unit_price), before discounts per the business definition) for completed orders that have at least one discount, grouped by sales channel. The EXISTS subquery properly filters for discounted orders without duplicating rows for orders with multiple discounts (verified: a naive JOIN to order_discounts would inflate the online channel from 40.0 to 80.0). Join keys are correct, the status filter matches the population, grouping is at the sales_channel level, and there are no NULL or missing-item edge cases affecting the result.\",\"revised_sql\":null,\"confidence\":0.95}"
+            }
+          }
+        ]
+      },
+      "prompt_tokens": 2973,
+      "completion_tokens": 656,
+      "cost_usd": 0.0,
+      "latency_ms": 21231.7,
+      "temperature": 0.0,
+      "error": null
+    }
+  ],
+  "totals": {
+    "llm_calls": 3,
+    "prompt_tokens": 7378,
+    "completion_tokens": 2855,
+    "cost_usd": 0.0,
+    "llm_latency_ms": 64672.1
+  }
+}

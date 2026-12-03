@@ -71,7 +71,7 @@ Case files contain ground truth for local validation. Do not include `correct_sq
 The candidate SQL can come from two places:
 
 - **Hand-written bugs (default).** The candidate is each case's `buggy_sql`, and the label is its `expected_detection`. This tests whether the verifier catches errors planted on purpose.
-- **External SQL, e.g. from the LLM pipeline (`--candidates`).** Nobody hand-labels these queries. The label comes from running the query and comparing its result with `expected_correct_result`, ignoring column names (and, for cases that list `answer_columns`, also accepting a result without helper columns such as a count). A mismatch means the verifier should flag it. Non-SELECT candidates (e.g. a generated `DELETE`) are never executed and count as wrong.
+- **External SQL, e.g. from the LLM pipeline (`--candidates`).** Nobody hand-labels these queries. The label comes from running the query and comparing its result with `expected_correct_result`, ignoring column names, allowing extra columns (e.g. a count shown next to the revenue asked for), and comparing numbers at the precision of the less precise value, never coarser than 2 decimals. For cases that list `answer_columns`, a result without helper columns such as a count is also accepted. A mismatch means the verifier should flag it. Non-SELECT candidates (e.g. a generated `DELETE`) are never executed and count as wrong.
 
 ## Deterministic Verifier
 
@@ -196,26 +196,58 @@ What the results show:
 
 Limitations: the benchmark is small, synthetic, and written by the same people who wrote the verifier. These numbers show the method works, not how it generalizes. The candidate queries are hand-written bugs, not LLM output.
 
-### LLM-generated SQL
+## LLM Results
 
-The saved pipeline outputs in `llm_pipeline/outputs/` are judged with `--candidates`. Results are in `results/<model>/`. Each model answered the 13 unique questions once per mode. "Wrong" means the result differs from the trusted one.
+Three models served by NVIDIA NIM ran every mode of `llm_pipeline/run.py` on all 83 cases (57 distinct questions): StepFun Step-5 (large general model), NVIDIA Nemotron 3.5 Lightning 30B-A3B (mid-size MoE, open weights) and Poolside Laguna XS 2.1 (small code model). Temperature is 0 and each mode ran once per question, so there are no repeat runs or error bars. The full tables, including cost and latency, are in [results/comparison/comparison.md](results/comparison/comparison.md); per-model evaluator output is in `results/<model>/`. Regenerate with `python llm_pipeline/report.py`.
 
-| Model / SQL source | Wrong answers | full_verifier detection | full_verifier false positives | LLM self-critique detection | Self-critique false positives |
+![Answer accuracy by SQL source](results/comparison/answer_accuracy.png)
+
+**Answer accuracy** (57 questions, graded against the trusted result):
+
+| SQL source | Step-5 | Nemotron 30B | Laguna XS |
+|---|---:|---:|---:|
+| Direct (schema only, one call) | 96% | 86% | 84% |
+| Tool-using agent | 100% | 88% | 79% |
+| Self-critique revision of the agent's SQL | 100% | 88% | 81% |
+| Verifier, then repair from its evidence | 100% | 91% | 84% |
+
+**Catching the model's own wrong answers** (tool-using SQL; same queries and labels for both methods):
+
+| Model | Wrong answers | Verifier detects | Verifier false alarms | Self-critique detects | Self-critique false alarms |
 |---|---:|---:|---:|---:|---:|
-| qwen2.5-coder-7b, tool-using | 8 of 13 | 88% (7/8) | 0% (0/5) | 50% (4/8) | 0% (0/5) |
-| gemini-flash, tool-using | 1 of 13 | 0% (0/1) | 0% (0/12) | 0% (0/1) | 17% (2/12) |
+| Step-5 | 0 of 57 | n/a | 0 of 57 | n/a | 0 of 57 |
+| Nemotron 30B | 7 of 57 | 4 (57%) | 0 of 50 | 5 (71%) | 2 of 50 |
+| Laguna XS | 12 of 57 | 8 (67%) | 0 of 45 | 3 (25%) | 0 of 45 |
+| Pooled | 19 | 12 (63%) | 0 of 152 | 8 (42%) | 2 of 152 |
 
-On the hand-written buggy queries (22 cases, `critique_given` mode), the LLM critic caught 92% (Gemini) and 33% (Qwen) with no false positives, against 75% for the full verifier.
+**Repair.** Of those 19 wrong answers, verify-then-repair fixed 5 and broke no correct answer; self-critique revision fixed 3 and broke 2 (both Nemotron).
+
+**Critics on the 83 hand-written candidate queries** (50 buggy, 33 correct). Each LLM critic is told to review one query; `plain` drops the schema definitions, `tools` lets the critic run SQL, `evidence` adds the verifier's check results:
+
+| Critic | Detection | False-positive rate |
+|---|---:|---:|
+| Deterministic verifier | 82% | 0% |
+| Step-5: given / plain / tools / evidence | 96% / 94% / 98% / 100% | 6% / 6% / 3% / 3% |
+| Nemotron 30B: given / plain / tools / evidence | 94% / 94% / 98% / 100% | 6% / 9% / 3% / 6% |
+| Laguna XS: given / plain / tools / evidence | 78% / 76% / 80% / 96% | 9% / 9% / 12% / 9% |
+
+What the results show:
+
+- **Reviewing someone else's query is not the same as reviewing your own.** Told to review a single (often planted-bug) query, the two larger models catch more than the verifier (94–98% vs 82%), at a 3–9% false-positive rate. Reviewing their own answers, self-critique caught 8 of 19 wrong answers against the verifier's 12, and its revisions broke two correct answers.
+- **Verifier evidence helps the critics most.** Adding the verifier's check results lifts every model, and lifts the small model most (Laguna 78% to 96%). The verifier is the only method with no false positives on either the hand-written queries or the 614 correct LLM answers.
+- **Repair from evidence is safer than self-revision.** It fixed more and broke nothing. It is also cheap: the verifier runs in milliseconds and the model is only called when a check fails (0 to 0.16 calls per question on average).
+- **The strongest model leaves nothing to catch.** Step-5's tool-using agent answered all 57 questions correctly, so detection and repair can only be measured on the two smaller models (19 wrong answers in total, a small sample).
+- **Tools help the mid-size model, not the small one.** Laguna's tool-using agent is less accurate than its direct answers (79% vs 84%).
 
 Caveats:
 
-- Gemini's only wrong tool-using answer (case 015) subtracts discounts from revenue. The prompts used for these runs did not define revenue; `schema.sql` now does (gross item revenue, before discounts), so this case needs a re-run before it is read as a model error. Rows marked as wrong in direct mode are mostly guessed literals (`'Completed'`, `'Online'`) that return empty or NULL results, because direct mode sees the schema but not the data.
-- **Fixes made after seeing these outputs.** Running the verifier on this LLM SQL exposed false positives on `LOWER(status) = 'completed'` and on `order_id IN (SELECT ... WHERE status = 'completed')`. `required_filters` was fixed to accept both, so the 0% false-positive rate above is measured on the same queries that drove the fix. It needs confirming on fresh runs.
-- The `critique_given_tools`, `critique_given_evidence` and `critique_given_plain` ablations have run on case_001 only.
+- **Grader fixed after seeing these outputs.** The first grading marked an answer wrong if it showed extra helper columns (e.g. an order count next to revenue) or rounded a share to 4 decimals, which made the tool-using agent look worse than direct generation. `candidate_answers_question` now allows extra columns and compares numbers at the less precise value's precision (never coarser than 2 decimals). All 25 answers this changed were checked by hand and are correct.
+- **Verifier fixed after seeing these outputs.** Its first run on this LLM SQL had 13 false alarms on 614 correct answers (7 distinct queries), from six general gaps: a scalar subquery reading a filtered CTE, a CTE's GROUP BY applied to an outer query with no FROM, an as-of bound written as `HAVING MAX(col) <= date`, helper totals checked as rates, outer-join NULL rows counted as fan-out, and nested `LOWER(TRIM(col))`. All six are fixed with tests, the hand-written results did not change, and the 6 repair runs and 3 evidence critiques the old verdicts affected were re-run. The 0 false alarms above are therefore in-sample.
+- **Earlier runs.** Gemini Flash and a local Qwen2.5-Coder 7B ran the original 13 questions before revenue was defined in `schema.sql`; their re-graded results are in `results/gemini-flash/` and `results/qwen2.5-coder-7b/` and are not comparable with the NIM runs.
+- Costs are $0 (NIM free tier). Wall times include waiting for the 20 requests/minute limit.
 
 ## Next Steps
 
-1. Re-run the LLM pipeline for both models now that `schema.sql` defines revenue and share, add a third model, and run the critic ablations on all 22 cases.
-2. Add general checks for the three known misses: date-range boundaries, aggregation grain, and filters inside scalar subqueries. Test them on fresh held-out cases the checks were not designed against, and report those separately from the current cases.
-3. Add missing-value cases, which need NULLs added to the data.
-4. Grow the benchmark toward the 50-task target, ideally with cases written by someone who has not seen the verifier.
+1. Repeat runs (or a non-zero temperature with several samples) to put error bars on the LLM numbers, and add questions hard enough that the strongest model makes mistakes.
+2. A further held-out split written without seeing the verifier, to re-measure detection and false positives after the post-hoc fixes above.
+3. The nine v3 bug classes with no check (count grain, aggregate function, anti-join, denominator grouping) are open; any check added for them should be tested on new cases.

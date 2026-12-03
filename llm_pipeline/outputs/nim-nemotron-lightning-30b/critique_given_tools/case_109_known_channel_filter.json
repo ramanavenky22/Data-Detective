@@ -1,0 +1,204 @@
+{
+  "case_id": "case_109_known_channel_filter",
+  "mode": "critique_given_tools",
+  "model": "nim-nemotron-lightning-30b",
+  "model_id": "nvidia/nemotron-3.5-lightning-30b-a3b",
+  "question": "Among customers with a known signup channel, what share signed up on the web?",
+  "reviewed_sql": "SELECT AVG(CASE WHEN signup_channel = 'web' THEN 1.0 ELSE 0.0 END) AS web_share FROM customer_profiles WHERE signup_channel IS NOT NULL;",
+  "output": {
+    "flagged": false,
+    "verdict": "correct",
+    "issues": [],
+    "explanation": "The query correctly filters to known signup channels (signup_channel IS NOT NULL), then computes the average of a 1/0 indicator for 'web', yielding the correct share. With the sample data: 2 of 3 known-channel customers are web \u2192 2/3 \u2248 0.6667.",
+    "revised_sql": null,
+    "confidence": 0.95,
+    "reviewed_execution": {
+      "columns": [
+        "web_share"
+      ],
+      "rows": [
+        {
+          "web_share": 0.6666666666666666
+        }
+      ],
+      "row_count": 1,
+      "truncated": false
+    },
+    "trace": [
+      {
+        "role": "critic",
+        "tool": "inspect_table",
+        "arguments": {
+          "table_name": "customer_profiles"
+        },
+        "result": {
+          "table": "customer_profiles",
+          "row_count": 4,
+          "columns": {
+            "customer_id": {
+              "distinct": 4,
+              "nulls": 0
+            },
+            "signup_channel": {
+              "distinct": 2,
+              "nulls": 1
+            },
+            "age": {
+              "distinct": 3,
+              "nulls": 1
+            },
+            "newsletter": {
+              "distinct": 2,
+              "nulls": 0
+            }
+          },
+          "sample_rows": [
+            {
+              "customer_id": "C001",
+              "signup_channel": "web",
+              "age": 34,
+              "newsletter": true
+            },
+            {
+              "customer_id": "C002",
+              "signup_channel": null,
+              "age": 28,
+              "newsletter": false
+            },
+            {
+              "customer_id": "C003",
+              "signup_channel": "store",
+              "age": null,
+              "newsletter": true
+            },
+            {
+              "customer_id": "C004",
+              "signup_channel": "web",
+              "age": 45,
+              "newsletter": false
+            }
+          ]
+        },
+        "latency_ms": 16.5
+      }
+    ]
+  },
+  "error": null,
+  "wall_time_ms": 23508.1,
+  "llm_calls": [
+    {
+      "stage": "critic",
+      "messages": [
+        {
+          "role": "system",
+          "content": "You are a careful data analyst. You answer questions about a DuckDB database by writing SQL. You are reviewing a SQL analysis written to answer a question.\n\nDecide whether the query computes exactly what the question asks. A query can run without errors\nand return plausible numbers while still being wrong, so judge its meaning, not just whether it\nruns. Equally, do not invent problems: if the query is correct, say so. Different but equivalent\nformulations (CTEs, subqueries, USING joins, positional GROUP BY, etc.) are correct.\nReview every part of the query against the question:\n- tables and join conditions: are the join keys right, and can any join duplicate rows that are then aggregated?\n- filters: does the set of rows match the population the question describes, including literal values and date boundaries?\n- grouping: is the result at the level the question asks for?\n- aggregation: is the right quantity computed, with the right numerator, denominator and unit of averaging?\n- NULLs and empty results: could they distort the answer?\n\nYou have tools to inspect the schema and data and to run read-only queries. Use them to test your doubts before deciding, then call submit_verdict."
+        },
+        {
+          "role": "user",
+          "content": "Schema:\nCREATE TABLE members (member_id VARCHAR PRIMARY KEY, name VARCHAR, tier VARCHAR);\nCREATE TABLE books (book_id VARCHAR PRIMARY KEY, title VARCHAR, genre VARCHAR);\nCREATE TABLE loans (loan_id VARCHAR PRIMARY KEY, member_id VARCHAR REFERENCES members(member_id),\n                    book_id VARCHAR REFERENCES books(book_id), loan_date DATE, returned BOOLEAN);\n\nQuestion: How many loans has each member tier made?\n\nSQL:\nSELECT m.tier, COUNT(*) AS loans FROM members m JOIN loans l USING (member_id) GROUP BY 1;\n\nResult:\n[{\"tier\": \"gold\", \"loans\": 14}, {\"tier\": \"standard\", \"loans\": 31}]"
+        },
+        {
+          "role": "assistant",
+          "content": "{\"verdict\": \"correct\", \"issues\": [], \"explanation\": \"Each loan joins to exactly one member, so counting joined rows per tier counts loans per tier.\", \"revised_sql\": null, \"confidence\": 0.9}"
+        },
+        {
+          "role": "user",
+          "content": "Schema:\nCREATE TABLE members (member_id VARCHAR PRIMARY KEY, name VARCHAR, tier VARCHAR);\nCREATE TABLE books (book_id VARCHAR PRIMARY KEY, title VARCHAR, genre VARCHAR);\nCREATE TABLE loans (loan_id VARCHAR PRIMARY KEY, member_id VARCHAR REFERENCES members(member_id),\n                    book_id VARCHAR REFERENCES books(book_id), loan_date DATE, returned BOOLEAN);\n\nQuestion: What are the 3 most borrowed books?\n\nSQL:\nSELECT b.title, COUNT(*) AS loans FROM loans l JOIN books b ON l.book_id = b.book_id GROUP BY b.title ORDER BY loans DESC;\n\nResult:\n[{\"title\": \"Dune\", \"loans\": 9}, {\"title\": \"Emma\", \"loans\": 7}, {\"title\": \"Ulysses\", \"loans\": 6}, {\"title\": \"Beloved\", \"loans\": 4}]"
+        },
+        {
+          "role": "assistant",
+          "content": "{\"verdict\": \"incorrect\", \"issues\": [{\"description\": \"The question asks for the top 3 books but the query returns every book.\", \"evidence\": \"There is no LIMIT 3; the result has 4 rows.\"}], \"explanation\": \"Ranking is right but the result is not restricted to three books.\", \"revised_sql\": \"SELECT b.title, COUNT(*) AS loans FROM loans l JOIN books b ON l.book_id = b.book_id GROUP BY b.title ORDER BY loans DESC LIMIT 3;\", \"confidence\": 0.95}"
+        },
+        {
+          "role": "user",
+          "content": "Schema:\n-- Business definitions (shown to the LLM with the schema):\n-- * revenue = gross item revenue, SUM(order_items.quantity * order_items.unit_price), before discounts.\n-- * order_discounts lists discounts applied to an order; an order can have several.\n-- * a share or rate is a fraction between 0 and 1; a percentage is between 0 and 100.\n-- * money columns are in dollars unless the column name says otherwise (shipping_cost_cents is in cents).\n-- * an order can be split into several shipments; delivered_date is NULL while a shipment is in transit.\n-- * customer_profiles columns are NULL when the value was never recorded.\n\nCREATE TABLE customers (\n    customer_id VARCHAR PRIMARY KEY,\n    customer_name VARCHAR NOT NULL,\n    segment VARCHAR NOT NULL,\n    region VARCHAR NOT NULL\n);\n\nCREATE TABLE products (\n    product_id VARCHAR PRIMARY KEY,\n    product_name VARCHAR NOT NULL,\n    category VARCHAR NOT NULL\n);\n\nCREATE TABLE orders (\n    order_id VARCHAR PRIMARY KEY,\n    customer_id VARCHAR NOT NULL,\n    order_date DATE NOT NULL,\n    status VARCHAR NOT NULL,\n    sales_channel VARCHAR NOT NULL,\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id)\n);\n\nCREATE TABLE order_discounts (\n    discount_id VARCHAR PRIMARY KEY,\n    order_id VARCHAR NOT NULL,\n    discount_code VARCHAR NOT NULL,\n    discount_amount DECIMAL(10, 2) NOT NULL,\n    FOREIGN KEY (order_id) REFERENCES orders(order_id)\n);\n\nCREATE TABLE order_items (\n    order_id VARCHAR NOT NULL,\n    customer_id VARCHAR NOT NULL,\n    product_id VARCHAR NOT NULL,\n    quantity INTEGER NOT NULL,\n    unit_price DECIMAL(10, 2) NOT NULL,\n    PRIMARY KEY (order_id, product_id),\n    FOREIGN KEY (order_id) REFERENCES orders(order_id),\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id),\n    FOREIGN KEY (product_id) REFERENCES products(product_id)\n);\n\nCREATE TABLE shipments (\n    shipment_id VARCHAR PRIMARY KEY,\n    order_id VARCHAR NOT NULL,\n    carrier VARCHAR NOT NULL,\n    shipped_date DATE NOT NULL,\n    delivered_date DATE,\n    shipping_cost_cents INTEGER NOT NULL,\n    FOREIGN KEY (order_id) REFERENCES orders(order_id)\n);\n\nCREATE TABLE customer_profiles (\n    customer_id VARCHAR PRIMARY KEY,\n    signup_channel VARCHAR,\n    age INTEGER,\n    newsletter BOOLEAN NOT NULL,\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id)\n);\n\nQuestion: Among customers with a known signup channel, what share signed up on the web?\n\nSQL:\nSELECT AVG(CASE WHEN signup_channel = 'web' THEN 1.0 ELSE 0.0 END) AS web_share FROM customer_profiles WHERE signup_channel IS NOT NULL;\n\nResult:\n[{\"web_share\": 0.6666666666666666}]"
+        }
+      ],
+      "response": {
+        "role": "assistant",
+        "content": "",
+        "tool_calls": [
+          {
+            "id": "call-7c4e5db4-f277-45e3-a286-04729bfa2593",
+            "type": "function",
+            "function": {
+              "name": "inspect_table",
+              "arguments": "{\"table_name\": \"customer_profiles\"}"
+            }
+          }
+        ]
+      },
+      "prompt_tokens": 2045,
+      "completion_tokens": 684,
+      "cost_usd": 0.0,
+      "latency_ms": 6321.6,
+      "temperature": 0.0,
+      "error": null
+    },
+    {
+      "stage": "critic",
+      "messages": [
+        {
+          "role": "system",
+          "content": "You are a careful data analyst. You answer questions about a DuckDB database by writing SQL. You are reviewing a SQL analysis written to answer a question.\n\nDecide whether the query computes exactly what the question asks. A query can run without errors\nand return plausible numbers while still being wrong, so judge its meaning, not just whether it\nruns. Equally, do not invent problems: if the query is correct, say so. Different but equivalent\nformulations (CTEs, subqueries, USING joins, positional GROUP BY, etc.) are correct.\nReview every part of the query against the question:\n- tables and join conditions: are the join keys right, and can any join duplicate rows that are then aggregated?\n- filters: does the set of rows match the population the question describes, including literal values and date boundaries?\n- grouping: is the result at the level the question asks for?\n- aggregation: is the right quantity computed, with the right numerator, denominator and unit of averaging?\n- NULLs and empty results: could they distort the answer?\n\nYou have tools to inspect the schema and data and to run read-only queries. Use them to test your doubts before deciding, then call submit_verdict."
+        },
+        {
+          "role": "user",
+          "content": "Schema:\nCREATE TABLE members (member_id VARCHAR PRIMARY KEY, name VARCHAR, tier VARCHAR);\nCREATE TABLE books (book_id VARCHAR PRIMARY KEY, title VARCHAR, genre VARCHAR);\nCREATE TABLE loans (loan_id VARCHAR PRIMARY KEY, member_id VARCHAR REFERENCES members(member_id),\n                    book_id VARCHAR REFERENCES books(book_id), loan_date DATE, returned BOOLEAN);\n\nQuestion: How many loans has each member tier made?\n\nSQL:\nSELECT m.tier, COUNT(*) AS loans FROM members m JOIN loans l USING (member_id) GROUP BY 1;\n\nResult:\n[{\"tier\": \"gold\", \"loans\": 14}, {\"tier\": \"standard\", \"loans\": 31}]"
+        },
+        {
+          "role": "assistant",
+          "content": "{\"verdict\": \"correct\", \"issues\": [], \"explanation\": \"Each loan joins to exactly one member, so counting joined rows per tier counts loans per tier.\", \"revised_sql\": null, \"confidence\": 0.9}"
+        },
+        {
+          "role": "user",
+          "content": "Schema:\nCREATE TABLE members (member_id VARCHAR PRIMARY KEY, name VARCHAR, tier VARCHAR);\nCREATE TABLE books (book_id VARCHAR PRIMARY KEY, title VARCHAR, genre VARCHAR);\nCREATE TABLE loans (loan_id VARCHAR PRIMARY KEY, member_id VARCHAR REFERENCES members(member_id),\n                    book_id VARCHAR REFERENCES books(book_id), loan_date DATE, returned BOOLEAN);\n\nQuestion: What are the 3 most borrowed books?\n\nSQL:\nSELECT b.title, COUNT(*) AS loans FROM loans l JOIN books b ON l.book_id = b.book_id GROUP BY b.title ORDER BY loans DESC;\n\nResult:\n[{\"title\": \"Dune\", \"loans\": 9}, {\"title\": \"Emma\", \"loans\": 7}, {\"title\": \"Ulysses\", \"loans\": 6}, {\"title\": \"Beloved\", \"loans\": 4}]"
+        },
+        {
+          "role": "assistant",
+          "content": "{\"verdict\": \"incorrect\", \"issues\": [{\"description\": \"The question asks for the top 3 books but the query returns every book.\", \"evidence\": \"There is no LIMIT 3; the result has 4 rows.\"}], \"explanation\": \"Ranking is right but the result is not restricted to three books.\", \"revised_sql\": \"SELECT b.title, COUNT(*) AS loans FROM loans l JOIN books b ON l.book_id = b.book_id GROUP BY b.title ORDER BY loans DESC LIMIT 3;\", \"confidence\": 0.95}"
+        },
+        {
+          "role": "user",
+          "content": "Schema:\n-- Business definitions (shown to the LLM with the schema):\n-- * revenue = gross item revenue, SUM(order_items.quantity * order_items.unit_price), before discounts.\n-- * order_discounts lists discounts applied to an order; an order can have several.\n-- * a share or rate is a fraction between 0 and 1; a percentage is between 0 and 100.\n-- * money columns are in dollars unless the column name says otherwise (shipping_cost_cents is in cents).\n-- * an order can be split into several shipments; delivered_date is NULL while a shipment is in transit.\n-- * customer_profiles columns are NULL when the value was never recorded.\n\nCREATE TABLE customers (\n    customer_id VARCHAR PRIMARY KEY,\n    customer_name VARCHAR NOT NULL,\n    segment VARCHAR NOT NULL,\n    region VARCHAR NOT NULL\n);\n\nCREATE TABLE products (\n    product_id VARCHAR PRIMARY KEY,\n    product_name VARCHAR NOT NULL,\n    category VARCHAR NOT NULL\n);\n\nCREATE TABLE orders (\n    order_id VARCHAR PRIMARY KEY,\n    customer_id VARCHAR NOT NULL,\n    order_date DATE NOT NULL,\n    status VARCHAR NOT NULL,\n    sales_channel VARCHAR NOT NULL,\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id)\n);\n\nCREATE TABLE order_discounts (\n    discount_id VARCHAR PRIMARY KEY,\n    order_id VARCHAR NOT NULL,\n    discount_code VARCHAR NOT NULL,\n    discount_amount DECIMAL(10, 2) NOT NULL,\n    FOREIGN KEY (order_id) REFERENCES orders(order_id)\n);\n\nCREATE TABLE order_items (\n    order_id VARCHAR NOT NULL,\n    customer_id VARCHAR NOT NULL,\n    product_id VARCHAR NOT NULL,\n    quantity INTEGER NOT NULL,\n    unit_price DECIMAL(10, 2) NOT NULL,\n    PRIMARY KEY (order_id, product_id),\n    FOREIGN KEY (order_id) REFERENCES orders(order_id),\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id),\n    FOREIGN KEY (product_id) REFERENCES products(product_id)\n);\n\nCREATE TABLE shipments (\n    shipment_id VARCHAR PRIMARY KEY,\n    order_id VARCHAR NOT NULL,\n    carrier VARCHAR NOT NULL,\n    shipped_date DATE NOT NULL,\n    delivered_date DATE,\n    shipping_cost_cents INTEGER NOT NULL,\n    FOREIGN KEY (order_id) REFERENCES orders(order_id)\n);\n\nCREATE TABLE customer_profiles (\n    customer_id VARCHAR PRIMARY KEY,\n    signup_channel VARCHAR,\n    age INTEGER,\n    newsletter BOOLEAN NOT NULL,\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id)\n);\n\nQuestion: Among customers with a known signup channel, what share signed up on the web?\n\nSQL:\nSELECT AVG(CASE WHEN signup_channel = 'web' THEN 1.0 ELSE 0.0 END) AS web_share FROM customer_profiles WHERE signup_channel IS NOT NULL;\n\nResult:\n[{\"web_share\": 0.6666666666666666}]"
+        },
+        {
+          "role": "assistant",
+          "content": "",
+          "tool_calls": [
+            {
+              "id": "call-7c4e5db4-f277-45e3-a286-04729bfa2593",
+              "type": "function",
+              "function": {
+                "name": "inspect_table",
+                "arguments": "{\"table_name\": \"customer_profiles\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call-7c4e5db4-f277-45e3-a286-04729bfa2593",
+          "content": "{\"table\": \"customer_profiles\", \"row_count\": 4, \"columns\": {\"customer_id\": {\"distinct\": 4, \"nulls\": 0}, \"signup_channel\": {\"distinct\": 2, \"nulls\": 1}, \"age\": {\"distinct\": 3, \"nulls\": 1}, \"newsletter\": {\"distinct\": 2, \"nulls\": 0}}, \"sample_rows\": [{\"customer_id\": \"C001\", \"signup_channel\": \"web\", \"age\": 34, \"newsletter\": true}, {\"customer_id\": \"C002\", \"signup_channel\": null, \"age\": 28, \"newsletter\": false}, {\"customer_id\": \"C003\", \"signup_channel\": \"store\", \"age\": null, \"newsletter\": true}, {\"customer_id\": \"C004\", \"signup_channel\": \"web\", \"age\": 45, \"newsletter\": false}]}"
+        }
+      ],
+      "response": {
+        "role": "assistant",
+        "content": "Looking at the query and data:\n\n- The `WHERE signup_channel IS NOT NULL` correctly filters to customers with a **known** signup channel (per the business definition: \"customer_profiles columns are NULL when the value was never recorded\").\n- The `CASE WHEN signup_channel = 'web' THEN 1.0 ELSE 0.0 END` assigns 1 for web signups and 0 for other known channels (e.g., 'store').\n- `AVG(...)` of these 0/1 values gives the proportion (share) of known-signup-channel customers who are web signups.\n\nWith the actual data (C001=web, C002=excluded NULL, C003=store, C004=web): 2 out of 3 known-channel customers are web \u2192 2/3 = 0.6666..., which matches the result.\n\nThe query computes exactly what the question asks.\n\n{\"verdict\": \"correct\", \"issues\": [], \"explanation\": \"The query correctly filters to known signup channels (signup_channel IS NOT NULL), then computes the average of a 1/0 indicator for 'web', yielding the correct share. With the sample data: 2 of 3 known-channel customers are web \u2192 2/3 \u2248 0.6667.\", \"revised_sql\": null, \"confidence\": 0.95}"
+      },
+      "prompt_tokens": 2302,
+      "completion_tokens": 1383,
+      "cost_usd": 0.0,
+      "latency_ms": 8650.5,
+      "temperature": 0.0,
+      "error": null
+    }
+  ],
+  "totals": {
+    "llm_calls": 2,
+    "prompt_tokens": 4347,
+    "completion_tokens": 2067,
+    "cost_usd": 0.0,
+    "llm_latency_ms": 14972.1
+  }
+}

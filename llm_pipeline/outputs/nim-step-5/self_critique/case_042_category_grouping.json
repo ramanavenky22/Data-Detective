@@ -1,0 +1,85 @@
+{
+  "case_id": "case_042_category_grouping",
+  "mode": "self_critique",
+  "model": "nim-step-5",
+  "model_id": "stepfun-ai/step-5-preview",
+  "question": "What was completed revenue by product category?",
+  "reviewed_sql": "SELECT p.category,\n       SUM(oi.quantity * oi.unit_price) AS completed_revenue\nFROM order_items oi\nJOIN orders o ON oi.order_id = o.order_id\nJOIN products p ON oi.product_id = p.product_id\nWHERE o.status = 'completed'\nGROUP BY p.category\nORDER BY completed_revenue DESC;",
+  "output": {
+    "flagged": false,
+    "verdict": "correct",
+    "issues": [],
+    "explanation": "The query correctly filters to orders with status='completed', joins order_items to products, and aggregates gross revenue as SUM(quantity * unit_price) grouped by category, matching the business definition. Data-quality checks confirmed no orphaned items, missing products, NULL categories, or NULL quantity/price values, and the many-to-one joins cannot duplicate rows.",
+    "revised_sql": null,
+    "confidence": 0.95,
+    "reviewed_execution": {
+      "columns": [
+        "category",
+        "completed_revenue"
+      ],
+      "rows": [
+        {
+          "category": "Hardware",
+          "completed_revenue": 150.0
+        },
+        {
+          "category": "Accessories",
+          "completed_revenue": 100.0
+        }
+      ],
+      "row_count": 2,
+      "truncated": false
+    },
+    "trace": []
+  },
+  "error": null,
+  "wall_time_ms": 65876.2,
+  "llm_calls": [
+    {
+      "stage": "self_critic",
+      "messages": [
+        {
+          "role": "system",
+          "content": "You are a careful data analyst. You answer questions about a DuckDB database by writing SQL. You are reviewing a SQL analysis written to answer a question.\n\nDecide whether the query computes exactly what the question asks. A query can run without errors\nand return plausible numbers while still being wrong, so judge its meaning, not just whether it\nruns. Equally, do not invent problems: if the query is correct, say so. Different but equivalent\nformulations (CTEs, subqueries, USING joins, positional GROUP BY, etc.) are correct.\nReview every part of the query against the question:\n- tables and join conditions: are the join keys right, and can any join duplicate rows that are then aggregated?\n- filters: does the set of rows match the population the question describes, including literal values and date boundaries?\n- grouping: is the result at the level the question asks for?\n- aggregation: is the right quantity computed, with the right numerator, denominator and unit of averaging?\n- NULLs and empty results: could they distort the answer?\n\nRespond with a JSON object:\n{\"verdict\": \"correct\" or \"incorrect\",\n \"issues\": [{\"description\": \"<what is wrong>\", \"evidence\": \"<how you know>\"}],\n \"explanation\": \"<short summary of your judgement>\",\n \"revised_sql\": \"<a corrected DuckDB SELECT statement, or null if the query is correct>\",\n \"confidence\": <number between 0 and 1>}\nUse an empty issues list when the verdict is correct."
+        },
+        {
+          "role": "user",
+          "content": "Schema:\nCREATE TABLE members (member_id VARCHAR PRIMARY KEY, name VARCHAR, tier VARCHAR);\nCREATE TABLE books (book_id VARCHAR PRIMARY KEY, title VARCHAR, genre VARCHAR);\nCREATE TABLE loans (loan_id VARCHAR PRIMARY KEY, member_id VARCHAR REFERENCES members(member_id),\n                    book_id VARCHAR REFERENCES books(book_id), loan_date DATE, returned BOOLEAN);\n\nQuestion: How many loans has each member tier made?\n\nSQL:\nSELECT m.tier, COUNT(*) AS loans FROM members m JOIN loans l USING (member_id) GROUP BY 1;\n\nResult:\n[{\"tier\": \"gold\", \"loans\": 14}, {\"tier\": \"standard\", \"loans\": 31}]"
+        },
+        {
+          "role": "assistant",
+          "content": "{\"verdict\": \"correct\", \"issues\": [], \"explanation\": \"Each loan joins to exactly one member, so counting joined rows per tier counts loans per tier.\", \"revised_sql\": null, \"confidence\": 0.9}"
+        },
+        {
+          "role": "user",
+          "content": "Schema:\nCREATE TABLE members (member_id VARCHAR PRIMARY KEY, name VARCHAR, tier VARCHAR);\nCREATE TABLE books (book_id VARCHAR PRIMARY KEY, title VARCHAR, genre VARCHAR);\nCREATE TABLE loans (loan_id VARCHAR PRIMARY KEY, member_id VARCHAR REFERENCES members(member_id),\n                    book_id VARCHAR REFERENCES books(book_id), loan_date DATE, returned BOOLEAN);\n\nQuestion: What are the 3 most borrowed books?\n\nSQL:\nSELECT b.title, COUNT(*) AS loans FROM loans l JOIN books b ON l.book_id = b.book_id GROUP BY b.title ORDER BY loans DESC;\n\nResult:\n[{\"title\": \"Dune\", \"loans\": 9}, {\"title\": \"Emma\", \"loans\": 7}, {\"title\": \"Ulysses\", \"loans\": 6}, {\"title\": \"Beloved\", \"loans\": 4}]"
+        },
+        {
+          "role": "assistant",
+          "content": "{\"verdict\": \"incorrect\", \"issues\": [{\"description\": \"The question asks for the top 3 books but the query returns every book.\", \"evidence\": \"There is no LIMIT 3; the result has 4 rows.\"}], \"explanation\": \"Ranking is right but the result is not restricted to three books.\", \"revised_sql\": \"SELECT b.title, COUNT(*) AS loans FROM loans l JOIN books b ON l.book_id = b.book_id GROUP BY b.title ORDER BY loans DESC LIMIT 3;\", \"confidence\": 0.95}"
+        },
+        {
+          "role": "user",
+          "content": "Schema:\n-- Business definitions (shown to the LLM with the schema):\n-- * revenue = gross item revenue, SUM(order_items.quantity * order_items.unit_price), before discounts.\n-- * order_discounts lists discounts applied to an order; an order can have several.\n-- * a share or rate is a fraction between 0 and 1; a percentage is between 0 and 100.\n-- * money columns are in dollars unless the column name says otherwise (shipping_cost_cents is in cents).\n-- * an order can be split into several shipments; delivered_date is NULL while a shipment is in transit.\n-- * customer_profiles columns are NULL when the value was never recorded.\n\nCREATE TABLE customers (\n    customer_id VARCHAR PRIMARY KEY,\n    customer_name VARCHAR NOT NULL,\n    segment VARCHAR NOT NULL,\n    region VARCHAR NOT NULL\n);\n\nCREATE TABLE products (\n    product_id VARCHAR PRIMARY KEY,\n    product_name VARCHAR NOT NULL,\n    category VARCHAR NOT NULL\n);\n\nCREATE TABLE orders (\n    order_id VARCHAR PRIMARY KEY,\n    customer_id VARCHAR NOT NULL,\n    order_date DATE NOT NULL,\n    status VARCHAR NOT NULL,\n    sales_channel VARCHAR NOT NULL,\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id)\n);\n\nCREATE TABLE order_discounts (\n    discount_id VARCHAR PRIMARY KEY,\n    order_id VARCHAR NOT NULL,\n    discount_code VARCHAR NOT NULL,\n    discount_amount DECIMAL(10, 2) NOT NULL,\n    FOREIGN KEY (order_id) REFERENCES orders(order_id)\n);\n\nCREATE TABLE order_items (\n    order_id VARCHAR NOT NULL,\n    customer_id VARCHAR NOT NULL,\n    product_id VARCHAR NOT NULL,\n    quantity INTEGER NOT NULL,\n    unit_price DECIMAL(10, 2) NOT NULL,\n    PRIMARY KEY (order_id, product_id),\n    FOREIGN KEY (order_id) REFERENCES orders(order_id),\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id),\n    FOREIGN KEY (product_id) REFERENCES products(product_id)\n);\n\nCREATE TABLE shipments (\n    shipment_id VARCHAR PRIMARY KEY,\n    order_id VARCHAR NOT NULL,\n    carrier VARCHAR NOT NULL,\n    shipped_date DATE NOT NULL,\n    delivered_date DATE,\n    shipping_cost_cents INTEGER NOT NULL,\n    FOREIGN KEY (order_id) REFERENCES orders(order_id)\n);\n\nCREATE TABLE customer_profiles (\n    customer_id VARCHAR PRIMARY KEY,\n    signup_channel VARCHAR,\n    age INTEGER,\n    newsletter BOOLEAN NOT NULL,\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id)\n);\n\nQuestion: What was completed revenue by product category?\n\nYour plan:\n1. Inspect distinct orders.status values to confirm the exact label for completed orders.\n2. Join orders to order_items on order_id and to products on product_id.\n3. Filter to completed orders only, using the confirmed status value.\n4. Compute revenue as SUM(order_items.quantity * order_items.unit_price), without subtracting order_discounts because revenue is defined as gross item revenue.\n5. Group the result by products.category to get completed revenue by product category.\n6. Check for unexpected NULLs or invalid product/category joins before trusting the final output.\n\nYour tool calls:\n1. get_schema({}) -> {\"schema\": \"-- Business definitions (shown to the LLM with the schema):\\n-- * revenue = gross item revenue, SUM(order_items.quantity * order_items.unit_price), before discounts.\\n-- * order_discounts lists discounts applied to an order; an order can have several.\\n-- * a share or rate is a fraction between 0 and 1; a percentage is between 0 and 100.\\n-- * money columns are in dollars unless the column name says otherwise (shipping_cost_cents is in cents).\\n-- * an order can be split into several shipments; delivered_date is NULL while a shipment is in transit.\\n-- * customer_profiles columns a...(truncated)\n2. run_sql({\"query\": \"SELECT DISTINCT status FROM orders ORDER BY status;\"}) -> {\"columns\": [\"status\"], \"rows\": [{\"status\": \"cancelled\"}, {\"status\": \"completed\"}], \"row_count\": 2, \"truncated\": false}\n3. run_sql({\"query\": \"SELECT\\n  (SELECT COUNT(*) FROM orders) AS total_orders,\\n  (SELECT COUNT(*) FROM orders WHERE status = 'completed') AS completed_orders,\\n  (SELECT COUNT(*) FROM order_items) AS total_items,\\n  (SELECT COUNT(*) FROM order_items oi LEFT JOIN orders o ON oi.order_id = o.order_id WHERE o.order_id IS NULL) AS orphan_items,\\n  (SELECT COUNT(*) FROM order_items oi LEFT JOIN products p ON oi.product_id = p.product_id WHERE p.product_id IS NULL) AS items_missing_product,\\n  (SELECT COUNT(*) FROM products WHERE category IS NULL) AS null_categories,\\n  (SELECT COUNT(*) FROM order_items WHERE quantity IS NULL OR unit_price IS NULL) AS null_qty_price;\"}) -> {\"columns\": [\"total_orders\", \"completed_orders\", \"total_items\", \"orphan_items\", \"items_missing_product\", \"null_categories\", \"null_qty_price\"], \"rows\": [{\"total_orders\": 6, \"completed_orders\": 5, \"total_items\": 7, \"orphan_items\": 0, \"items_missing_product\": 0, \"null_categories\": 0, \"null_qty_price\": 0}], \"row_count\": 1, \"truncated\": false}\n4. run_sql({\"query\": \"SELECT p.category, COUNT(*) AS n_items, SUM(oi.quantity * oi.unit_price) AS revenue\\nFROM order_items oi\\nJOIN orders o ON oi.order_id = o.order_id\\nJOIN products p ON oi.product_id = p.product_id\\nWHERE o.status = 'completed'\\nGROUP BY p.category\\nORDER BY revenue DESC;\"}) -> {\"columns\": [\"category\", \"n_items\", \"revenue\"], \"rows\": [{\"category\": \"Hardware\", \"n_items\": 5, \"revenue\": 150.0}, {\"category\": \"Accessories\", \"n_items\": 1, \"revenue\": 100.0}], \"row_count\": 2, \"truncated\": false}\n5. run_sql({\"query\": \"SELECT o.order_id, o.status, p.category, oi.quantity, oi.unit_price,\\n       oi.quantity * oi.unit_price AS line_revenue\\nFROM order_items oi\\nJOIN orders o ON oi.order_id = o.order_id\\nJOIN products p ON oi.product_id = p.product_id\\nORDER BY o.status, p.category, o.order_id;\"}) -> {\"columns\": [\"order_id\", \"status\", \"category\", \"quantity\", \"unit_price\", \"line_revenue\"], \"rows\": [{\"order_id\": \"O1004\", \"status\": \"cancelled\", \"category\": \"Accessories\", \"quantity\": 1, \"unit_price\": 50.0, \"line_revenue\": 50.0}, {\"order_id\": \"O1005\", \"status\": \"completed\", \"category\": \"Accessories\", \"quantity\": 2, \"unit_price\": 50.0, \"line_revenue\": 100.0}, {\"order_id\": \"O1001\", \"status\": \"completed\", \"category\": \"Hardware\", \"quantity\": 2, \"unit_price\": 10.0, \"line_revenue\": 20.0}, {\"order_id\": \"O1001\", \"status\": \"completed\", \"category\": \"Hardware\", \"quantity\": 1, \"unit_price\": 20.0, \"line_rev...(truncated)\n\nYour reasoning: I confirmed the exact status label by querying DISTINCT status, which returned only 'completed' and 'cancelled', so 'completed' is the correct filter. I then joined orders -> order_items -> products, filtered to status = 'completed', and computed revenue as SUM(quantity * unit_price) per the business definition (gross item revenue, before discounts, so order_discounts was intentionally not subtracted). Data quality checks showed 0 orphan order_items, 0 items with missing products, 0 NULL categories, and 0 NULL quantity/unit_price values, so the joins are complete and no rows are silently dropped. Line-level verification confirms Hardware = 20+20+10+60+40 = 150 and Accessories = 100, with the cancelled order O1004 ($50 Accessories) correctly excluded.\n\nYour final SQL:\nSELECT p.category,\n       SUM(oi.quantity * oi.unit_price) AS completed_revenue\nFROM order_items oi\nJOIN orders o ON oi.order_id = o.order_id\nJOIN products p ON oi.product_id = p.product_id\nWHERE o.status = 'completed'\nGROUP BY p.category\nORDER BY completed_revenue DESC;\n\nResult:\n[{\"category\": \"Hardware\", \"completed_revenue\": 150.0}, {\"category\": \"Accessories\", \"completed_revenue\": 100.0}]\n\nReview your own analysis above as a strict reviewer."
+        }
+      ],
+      "response": {
+        "role": "assistant",
+        "content": "{\"verdict\":\"correct\",\"issues\":[],\"explanation\":\"The query correctly filters to orders with status='completed', joins order_items to products, and aggregates gross revenue as SUM(quantity * unit_price) grouped by category, matching the business definition. Data-quality checks confirmed no orphaned items, missing products, NULL categories, or NULL quantity/price values, and the many-to-one joins cannot duplicate rows.\",\"revised_sql\":null,\"confidence\":0.95}"
+      },
+      "prompt_tokens": 2775,
+      "completion_tokens": 1618,
+      "cost_usd": 0.0,
+      "latency_ms": 45248.9,
+      "temperature": 0.0,
+      "error": null
+    }
+  ],
+  "totals": {
+    "llm_calls": 1,
+    "prompt_tokens": 2775,
+    "completion_tokens": 1618,
+    "cost_usd": 0.0,
+    "llm_latency_ms": 45248.9
+  }
+}

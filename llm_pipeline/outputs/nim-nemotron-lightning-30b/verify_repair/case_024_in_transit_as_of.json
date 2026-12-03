@@ -1,0 +1,83 @@
+{
+  "case_id": "case_024_in_transit_as_of",
+  "mode": "verify_repair",
+  "model": "nim-nemotron-lightning-30b",
+  "model_id": "nvidia/nemotron-3.5-lightning-30b-a3b",
+  "question": "How many shipments that had shipped by 2026-01-25 were still undelivered on 2026-01-25?",
+  "reviewed_sql": "SELECT COUNT(*) AS undelivered_count\nFROM shipments\nWHERE shipped_date <= '2026-01-25' AND delivered_date IS NULL;",
+  "output": {
+    "initial_sql": "SELECT COUNT(*) AS undelivered_count\nFROM shipments\nWHERE shipped_date <= '2026-01-25' AND delivered_date IS NULL;",
+    "final_sql": "SELECT COUNT(*) AS undelivered_count FROM shipments WHERE shipped_date <= '2026-01-25' AND (delivered_date > '2026-01-25' OR delivered_date IS NULL);",
+    "initially_flagged": true,
+    "finally_flagged": false,
+    "repair_rounds": 1,
+    "rounds": [
+      {
+        "round": 0,
+        "sql": "SELECT COUNT(*) AS undelivered_count\nFROM shipments\nWHERE shipped_date <= '2026-01-25' AND delivered_date IS NULL;",
+        "flagged": true,
+        "failed_checks": [
+          {
+            "name": "as_of",
+            "kind": "static",
+            "status": "fail",
+            "evidence": "delivered_date is used without comparing it to the as-of date 2026-01-25, so the answer uses information recorded after that date."
+          }
+        ],
+        "explanation": "The original query only counted shipments where `delivered_date` was NULL, which misses shipments that were delivered after the as-of date 2026-01-25 but were still undelivered on that date. The schema notes that `delivered_date` is NULL while a shipment is in transit, and the verifier check specifically states that `delivered_date` must be compared to the as-of date. The correct condition for \"still undelivered on 2026-01-25\" is that the delivery date is after the as-of date, or was never recorded (NULL). I updated the WHERE clause to explicitly compare `delivered_date` to '2026-01-25'."
+      },
+      {
+        "round": 1,
+        "sql": "SELECT COUNT(*) AS undelivered_count FROM shipments WHERE shipped_date <= '2026-01-25' AND (delivered_date > '2026-01-25' OR delivered_date IS NULL);",
+        "flagged": false,
+        "failed_checks": []
+      }
+    ],
+    "execution": {
+      "columns": [
+        "undelivered_count"
+      ],
+      "rows": [
+        {
+          "undelivered_count": 4
+        }
+      ],
+      "row_count": 1,
+      "truncated": false
+    }
+  },
+  "error": null,
+  "wall_time_ms": 27912.9,
+  "llm_calls": [
+    {
+      "stage": "repair",
+      "messages": [
+        {
+          "role": "system",
+          "content": "You are a careful data analyst. You answer questions about a DuckDB database by writing SQL. An automated verifier ran your query against the database and some of\nits checks failed. Each failed check states what it found in the data or the query.\n\nFix the query so it answers the question exactly. Address every failed check unless you are sure\nit does not apply to this question; if so, say why in the explanation and keep the query.\n\nRespond with a JSON object:\n{\"explanation\": \"<what was wrong and what you changed>\", \"sql\": \"<one corrected DuckDB SELECT statement>\"}"
+        },
+        {
+          "role": "user",
+          "content": "Schema:\n-- Business definitions (shown to the LLM with the schema):\n-- * revenue = gross item revenue, SUM(order_items.quantity * order_items.unit_price), before discounts.\n-- * order_discounts lists discounts applied to an order; an order can have several.\n-- * a share or rate is a fraction between 0 and 1; a percentage is between 0 and 100.\n-- * money columns are in dollars unless the column name says otherwise (shipping_cost_cents is in cents).\n-- * an order can be split into several shipments; delivered_date is NULL while a shipment is in transit.\n-- * customer_profiles columns are NULL when the value was never recorded.\n\nCREATE TABLE customers (\n    customer_id VARCHAR PRIMARY KEY,\n    customer_name VARCHAR NOT NULL,\n    segment VARCHAR NOT NULL,\n    region VARCHAR NOT NULL\n);\n\nCREATE TABLE products (\n    product_id VARCHAR PRIMARY KEY,\n    product_name VARCHAR NOT NULL,\n    category VARCHAR NOT NULL\n);\n\nCREATE TABLE orders (\n    order_id VARCHAR PRIMARY KEY,\n    customer_id VARCHAR NOT NULL,\n    order_date DATE NOT NULL,\n    status VARCHAR NOT NULL,\n    sales_channel VARCHAR NOT NULL,\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id)\n);\n\nCREATE TABLE order_discounts (\n    discount_id VARCHAR PRIMARY KEY,\n    order_id VARCHAR NOT NULL,\n    discount_code VARCHAR NOT NULL,\n    discount_amount DECIMAL(10, 2) NOT NULL,\n    FOREIGN KEY (order_id) REFERENCES orders(order_id)\n);\n\nCREATE TABLE order_items (\n    order_id VARCHAR NOT NULL,\n    customer_id VARCHAR NOT NULL,\n    product_id VARCHAR NOT NULL,\n    quantity INTEGER NOT NULL,\n    unit_price DECIMAL(10, 2) NOT NULL,\n    PRIMARY KEY (order_id, product_id),\n    FOREIGN KEY (order_id) REFERENCES orders(order_id),\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id),\n    FOREIGN KEY (product_id) REFERENCES products(product_id)\n);\n\nCREATE TABLE shipments (\n    shipment_id VARCHAR PRIMARY KEY,\n    order_id VARCHAR NOT NULL,\n    carrier VARCHAR NOT NULL,\n    shipped_date DATE NOT NULL,\n    delivered_date DATE,\n    shipping_cost_cents INTEGER NOT NULL,\n    FOREIGN KEY (order_id) REFERENCES orders(order_id)\n);\n\nCREATE TABLE customer_profiles (\n    customer_id VARCHAR PRIMARY KEY,\n    signup_channel VARCHAR,\n    age INTEGER,\n    newsletter BOOLEAN NOT NULL,\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id)\n);\n\nQuestion: How many shipments that had shipped by 2026-01-25 were still undelivered on 2026-01-25?\n\nYour query:\nSELECT COUNT(*) AS undelivered_count\nFROM shipments\nWHERE shipped_date <= '2026-01-25' AND delivered_date IS NULL;\n\nResult:\n[{\"undelivered_count\": 2}]\n\nFailed verifier checks:\n- as_of: delivered_date is used without comparing it to the as-of date 2026-01-25, so the answer uses information recorded after that date."
+        }
+      ],
+      "response": {
+        "role": "assistant",
+        "content": "{\"explanation\": \"The original query only counted shipments where `delivered_date` was NULL, which misses shipments that were delivered after the as-of date 2026-01-25 but were still undelivered on that date. The schema notes that `delivered_date` is NULL while a shipment is in transit, and the verifier check specifically states that `delivered_date` must be compared to the as-of date. The correct condition for \\\"still undelivered on 2026-01-25\\\" is that the delivery date is after the as-of date, or was never recorded (NULL). I updated the WHERE clause to explicitly compare `delivered_date` to '2026-01-25'.\", \"sql\": \"SELECT COUNT(*) AS undelivered_count FROM shipments WHERE shipped_date <= '2026-01-25' AND (delivered_date > '2026-01-25' OR delivered_date IS NULL);\"}"
+      },
+      "prompt_tokens": 811,
+      "completion_tokens": 2369,
+      "cost_usd": 0.0,
+      "latency_ms": 16054.0,
+      "temperature": 0.0,
+      "error": null
+    }
+  ],
+  "totals": {
+    "llm_calls": 1,
+    "prompt_tokens": 811,
+    "completion_tokens": 2369,
+    "cost_usd": 0.0,
+    "llm_latency_ms": 16054.0
+  }
+}

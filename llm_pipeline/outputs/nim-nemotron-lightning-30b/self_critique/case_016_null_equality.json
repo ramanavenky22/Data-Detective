@@ -1,0 +1,79 @@
+{
+  "case_id": "case_016_null_equality",
+  "mode": "self_critique",
+  "model": "nim-nemotron-lightning-30b",
+  "model_id": "nvidia/nemotron-3.5-lightning-30b-a3b",
+  "question": "How many customers have no recorded signup channel?",
+  "reviewed_sql": "SELECT COUNT(*) AS customers_no_signup_channel FROM customer_profiles WHERE signup_channel IS NULL",
+  "output": {
+    "flagged": false,
+    "verdict": "correct",
+    "issues": [],
+    "explanation": "The query correctly counts customers with no recorded signup channel from the customer_profiles table, which contains a row for each customer. The result of 1 matches the data and the question's intent.",
+    "revised_sql": null,
+    "confidence": 0.95,
+    "reviewed_execution": {
+      "columns": [
+        "customers_no_signup_channel"
+      ],
+      "rows": [
+        {
+          "customers_no_signup_channel": 1
+        }
+      ],
+      "row_count": 1,
+      "truncated": false
+    },
+    "trace": []
+  },
+  "error": null,
+  "wall_time_ms": 25405.3,
+  "llm_calls": [
+    {
+      "stage": "self_critic",
+      "messages": [
+        {
+          "role": "system",
+          "content": "You are a careful data analyst. You answer questions about a DuckDB database by writing SQL. You are reviewing a SQL analysis written to answer a question.\n\nDecide whether the query computes exactly what the question asks. A query can run without errors\nand return plausible numbers while still being wrong, so judge its meaning, not just whether it\nruns. Equally, do not invent problems: if the query is correct, say so. Different but equivalent\nformulations (CTEs, subqueries, USING joins, positional GROUP BY, etc.) are correct.\nReview every part of the query against the question:\n- tables and join conditions: are the join keys right, and can any join duplicate rows that are then aggregated?\n- filters: does the set of rows match the population the question describes, including literal values and date boundaries?\n- grouping: is the result at the level the question asks for?\n- aggregation: is the right quantity computed, with the right numerator, denominator and unit of averaging?\n- NULLs and empty results: could they distort the answer?\n\nRespond with a JSON object:\n{\"verdict\": \"correct\" or \"incorrect\",\n \"issues\": [{\"description\": \"<what is wrong>\", \"evidence\": \"<how you know>\"}],\n \"explanation\": \"<short summary of your judgement>\",\n \"revised_sql\": \"<a corrected DuckDB SELECT statement, or null if the query is correct>\",\n \"confidence\": <number between 0 and 1>}\nUse an empty issues list when the verdict is correct."
+        },
+        {
+          "role": "user",
+          "content": "Schema:\nCREATE TABLE members (member_id VARCHAR PRIMARY KEY, name VARCHAR, tier VARCHAR);\nCREATE TABLE books (book_id VARCHAR PRIMARY KEY, title VARCHAR, genre VARCHAR);\nCREATE TABLE loans (loan_id VARCHAR PRIMARY KEY, member_id VARCHAR REFERENCES members(member_id),\n                    book_id VARCHAR REFERENCES books(book_id), loan_date DATE, returned BOOLEAN);\n\nQuestion: How many loans has each member tier made?\n\nSQL:\nSELECT m.tier, COUNT(*) AS loans FROM members m JOIN loans l USING (member_id) GROUP BY 1;\n\nResult:\n[{\"tier\": \"gold\", \"loans\": 14}, {\"tier\": \"standard\", \"loans\": 31}]"
+        },
+        {
+          "role": "assistant",
+          "content": "{\"verdict\": \"correct\", \"issues\": [], \"explanation\": \"Each loan joins to exactly one member, so counting joined rows per tier counts loans per tier.\", \"revised_sql\": null, \"confidence\": 0.9}"
+        },
+        {
+          "role": "user",
+          "content": "Schema:\nCREATE TABLE members (member_id VARCHAR PRIMARY KEY, name VARCHAR, tier VARCHAR);\nCREATE TABLE books (book_id VARCHAR PRIMARY KEY, title VARCHAR, genre VARCHAR);\nCREATE TABLE loans (loan_id VARCHAR PRIMARY KEY, member_id VARCHAR REFERENCES members(member_id),\n                    book_id VARCHAR REFERENCES books(book_id), loan_date DATE, returned BOOLEAN);\n\nQuestion: What are the 3 most borrowed books?\n\nSQL:\nSELECT b.title, COUNT(*) AS loans FROM loans l JOIN books b ON l.book_id = b.book_id GROUP BY b.title ORDER BY loans DESC;\n\nResult:\n[{\"title\": \"Dune\", \"loans\": 9}, {\"title\": \"Emma\", \"loans\": 7}, {\"title\": \"Ulysses\", \"loans\": 6}, {\"title\": \"Beloved\", \"loans\": 4}]"
+        },
+        {
+          "role": "assistant",
+          "content": "{\"verdict\": \"incorrect\", \"issues\": [{\"description\": \"The question asks for the top 3 books but the query returns every book.\", \"evidence\": \"There is no LIMIT 3; the result has 4 rows.\"}], \"explanation\": \"Ranking is right but the result is not restricted to three books.\", \"revised_sql\": \"SELECT b.title, COUNT(*) AS loans FROM loans l JOIN books b ON l.book_id = b.book_id GROUP BY b.title ORDER BY loans DESC LIMIT 3;\", \"confidence\": 0.95}"
+        },
+        {
+          "role": "user",
+          "content": "Schema:\n-- Business definitions (shown to the LLM with the schema):\n-- * revenue = gross item revenue, SUM(order_items.quantity * order_items.unit_price), before discounts.\n-- * order_discounts lists discounts applied to an order; an order can have several.\n-- * a share or rate is a fraction between 0 and 1; a percentage is between 0 and 100.\n-- * money columns are in dollars unless the column name says otherwise (shipping_cost_cents is in cents).\n-- * an order can be split into several shipments; delivered_date is NULL while a shipment is in transit.\n-- * customer_profiles columns are NULL when the value was never recorded.\n\nCREATE TABLE customers (\n    customer_id VARCHAR PRIMARY KEY,\n    customer_name VARCHAR NOT NULL,\n    segment VARCHAR NOT NULL,\n    region VARCHAR NOT NULL\n);\n\nCREATE TABLE products (\n    product_id VARCHAR PRIMARY KEY,\n    product_name VARCHAR NOT NULL,\n    category VARCHAR NOT NULL\n);\n\nCREATE TABLE orders (\n    order_id VARCHAR PRIMARY KEY,\n    customer_id VARCHAR NOT NULL,\n    order_date DATE NOT NULL,\n    status VARCHAR NOT NULL,\n    sales_channel VARCHAR NOT NULL,\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id)\n);\n\nCREATE TABLE order_discounts (\n    discount_id VARCHAR PRIMARY KEY,\n    order_id VARCHAR NOT NULL,\n    discount_code VARCHAR NOT NULL,\n    discount_amount DECIMAL(10, 2) NOT NULL,\n    FOREIGN KEY (order_id) REFERENCES orders(order_id)\n);\n\nCREATE TABLE order_items (\n    order_id VARCHAR NOT NULL,\n    customer_id VARCHAR NOT NULL,\n    product_id VARCHAR NOT NULL,\n    quantity INTEGER NOT NULL,\n    unit_price DECIMAL(10, 2) NOT NULL,\n    PRIMARY KEY (order_id, product_id),\n    FOREIGN KEY (order_id) REFERENCES orders(order_id),\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id),\n    FOREIGN KEY (product_id) REFERENCES products(product_id)\n);\n\nCREATE TABLE shipments (\n    shipment_id VARCHAR PRIMARY KEY,\n    order_id VARCHAR NOT NULL,\n    carrier VARCHAR NOT NULL,\n    shipped_date DATE NOT NULL,\n    delivered_date DATE,\n    shipping_cost_cents INTEGER NOT NULL,\n    FOREIGN KEY (order_id) REFERENCES orders(order_id)\n);\n\nCREATE TABLE customer_profiles (\n    customer_id VARCHAR PRIMARY KEY,\n    signup_channel VARCHAR,\n    age INTEGER,\n    newsletter BOOLEAN NOT NULL,\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id)\n);\n\nQuestion: How many customers have no recorded signup channel?\n\nYour plan:\n1. Identify the table containing the signup_channel column and customer identifier: customer_profiles holds signup_channel and customer_id, while customers contains the full customer master list but no signup channel data.\n2. Define the population: rows in customer_profiles where signup_channel IS NULL represent customers with no recorded signup channel. Since customer_id is a foreign key referencing customers and the primary key of customer_profiles, each such row corresponds to exactly one customer.\n3. Determine the aggregation: a simple COUNT(*) (or COUNT(DISTINCT customer_id), which is equivalent due to the PK constraint) on the filtered set yields the number of customers with no recorded signup channel.\n4. Perform data quality checks: verify referential integrity between customer_profiles and customers, check for any duplicate customer_id entries in customer_profiles, confirm signup_channel contains no unexpected non-NULL values, and cross-check the count against total customer volume to ensure reasonableness.\n\nYour tool calls:\n1. inspect_table({\"table_name\": \"customer_profiles\"}) -> {\"table\": \"customer_profiles\", \"row_count\": 4, \"columns\": {\"customer_id\": {\"distinct\": 4, \"nulls\": 0}, \"signup_channel\": {\"distinct\": 2, \"nulls\": 1}, \"age\": {\"distinct\": 3, \"nulls\": 1}, \"newsletter\": {\"distinct\": 2, \"nulls\": 0}}, \"sample_rows\": [{\"customer_id\": \"C001\", \"signup_channel\": \"web\", \"age\": 34, \"newsletter\": true}, {\"customer_id\": \"C002\", \"signup_channel\": null, \"age\": 28, \"newsletter\": false}, {\"customer_id\": \"C003\", \"signup_channel\": \"store\", \"age\": null, \"newsletter\": true}, {\"customer_id\": \"C004\", \"signup_channel\": \"web\", \"age\": 45, \"newsletter\": false}]}\n2. inspect_table({\"table_name\": \"customers\"}) -> {\"table\": \"customers\", \"row_count\": 4, \"columns\": {\"customer_id\": {\"distinct\": 4, \"nulls\": 0}, \"customer_name\": {\"distinct\": 4, \"nulls\": 0}, \"segment\": {\"distinct\": 2, \"nulls\": 0}, \"region\": {\"distinct\": 2, \"nulls\": 0}}, \"sample_rows\": [{\"customer_id\": \"C001\", \"customer_name\": \"Alice\", \"segment\": \"Premium\", \"region\": \"West\"}, {\"customer_id\": \"C002\", \"customer_name\": \"Bob\", \"segment\": \"Standard\", \"region\": \"West\"}, {\"customer_id\": \"C003\", \"customer_name\": \"Carol\", \"segment\": \"Premium\", \"region\": \"East\"}, {\"customer_id\": \"C004\", \"customer_name\": \"David\", \"segment\": \"Standard\", \"region\": \"East\"}]...(truncated)\n3. run_sql({\"query\": \"SELECT COUNT(*) AS customers_no_signup_channel FROM customer_profiles WHERE signup_channel IS NULL\"}) -> {\"columns\": [\"customers_no_signup_channel\"], \"rows\": [{\"customers_no_signup_channel\": 1}], \"row_count\": 1, \"truncated\": false}\n\nYour reasoning: The query counts rows in the customer_profiles table where the signup_channel column is NULL. Since customer_profiles has a primary key on customer_id, each row corresponds to exactly one customer. The inspection shows 4 total customers, with signup_channel having 2 distinct non-NULL values (\"web\" and \"store\") and 1 NULL value (for customer C002). All customer_ids in customer_profiles reference valid entries in the customers table, confirming referential integrity. Therefore, exactly 1 customer has no recorded signup channel.\n\nYour final SQL:\nSELECT COUNT(*) AS customers_no_signup_channel FROM customer_profiles WHERE signup_channel IS NULL\n\nResult:\n[{\"customers_no_signup_channel\": 1}]\n\nReview your own analysis above as a strict reviewer."
+        }
+      ],
+      "response": {
+        "role": "assistant",
+        "content": "{\"verdict\": \"correct\", \"issues\": [], \"explanation\": \"The query correctly counts customers with no recorded signup channel from the customer_profiles table, which contains a row for each customer. The result of 1 matches the data and the question's intent.\", \"revised_sql\": null, \"confidence\": 0.95}"
+      },
+      "prompt_tokens": 2293,
+      "completion_tokens": 932,
+      "cost_usd": 0.0,
+      "latency_ms": 6201.5,
+      "temperature": 0.0,
+      "error": null
+    }
+  ],
+  "totals": {
+    "llm_calls": 1,
+    "prompt_tokens": 2293,
+    "completion_tokens": 932,
+    "cost_usd": 0.0,
+    "llm_latency_ms": 6201.5
+  }
+}

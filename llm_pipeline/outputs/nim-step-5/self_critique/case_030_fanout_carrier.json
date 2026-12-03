@@ -1,0 +1,85 @@
+{
+  "case_id": "case_030_fanout_carrier",
+  "mode": "self_critique",
+  "model": "nim-step-5",
+  "model_id": "stepfun-ai/step-5-preview",
+  "question": "What is the total item revenue of completed orders for each shipping carrier?",
+  "reviewed_sql": "SELECT s.carrier, SUM(oi.quantity * oi.unit_price) AS total_item_revenue\nFROM orders o\nJOIN order_items oi ON oi.order_id = o.order_id\nJOIN (SELECT DISTINCT order_id, carrier FROM shipments) s ON s.order_id = o.order_id\nWHERE o.status = 'completed'\nGROUP BY s.carrier\nORDER BY s.carrier;",
+  "output": {
+    "flagged": false,
+    "verdict": "correct",
+    "issues": [],
+    "explanation": "The query correctly restricts to completed orders, computes gross item revenue as SUM(quantity * unit_price) before discounts, and deduplicates shipments to distinct order_id/carrier pairs so that multiple shipments for the same order do not duplicate revenue. The diagnostic checks confirm that in this dataset each completed order is associated with exactly one carrier, so the per-carrier attribution is unambiguous.",
+    "revised_sql": null,
+    "confidence": 0.95,
+    "reviewed_execution": {
+      "columns": [
+        "carrier",
+        "total_item_revenue"
+      ],
+      "rows": [
+        {
+          "carrier": "FastShip",
+          "total_item_revenue": 90.0
+        },
+        {
+          "carrier": "SlowPost",
+          "total_item_revenue": 160.0
+        }
+      ],
+      "row_count": 2,
+      "truncated": false
+    },
+    "trace": []
+  },
+  "error": null,
+  "wall_time_ms": 73941.9,
+  "llm_calls": [
+    {
+      "stage": "self_critic",
+      "messages": [
+        {
+          "role": "system",
+          "content": "You are a careful data analyst. You answer questions about a DuckDB database by writing SQL. You are reviewing a SQL analysis written to answer a question.\n\nDecide whether the query computes exactly what the question asks. A query can run without errors\nand return plausible numbers while still being wrong, so judge its meaning, not just whether it\nruns. Equally, do not invent problems: if the query is correct, say so. Different but equivalent\nformulations (CTEs, subqueries, USING joins, positional GROUP BY, etc.) are correct.\nReview every part of the query against the question:\n- tables and join conditions: are the join keys right, and can any join duplicate rows that are then aggregated?\n- filters: does the set of rows match the population the question describes, including literal values and date boundaries?\n- grouping: is the result at the level the question asks for?\n- aggregation: is the right quantity computed, with the right numerator, denominator and unit of averaging?\n- NULLs and empty results: could they distort the answer?\n\nRespond with a JSON object:\n{\"verdict\": \"correct\" or \"incorrect\",\n \"issues\": [{\"description\": \"<what is wrong>\", \"evidence\": \"<how you know>\"}],\n \"explanation\": \"<short summary of your judgement>\",\n \"revised_sql\": \"<a corrected DuckDB SELECT statement, or null if the query is correct>\",\n \"confidence\": <number between 0 and 1>}\nUse an empty issues list when the verdict is correct."
+        },
+        {
+          "role": "user",
+          "content": "Schema:\nCREATE TABLE members (member_id VARCHAR PRIMARY KEY, name VARCHAR, tier VARCHAR);\nCREATE TABLE books (book_id VARCHAR PRIMARY KEY, title VARCHAR, genre VARCHAR);\nCREATE TABLE loans (loan_id VARCHAR PRIMARY KEY, member_id VARCHAR REFERENCES members(member_id),\n                    book_id VARCHAR REFERENCES books(book_id), loan_date DATE, returned BOOLEAN);\n\nQuestion: How many loans has each member tier made?\n\nSQL:\nSELECT m.tier, COUNT(*) AS loans FROM members m JOIN loans l USING (member_id) GROUP BY 1;\n\nResult:\n[{\"tier\": \"gold\", \"loans\": 14}, {\"tier\": \"standard\", \"loans\": 31}]"
+        },
+        {
+          "role": "assistant",
+          "content": "{\"verdict\": \"correct\", \"issues\": [], \"explanation\": \"Each loan joins to exactly one member, so counting joined rows per tier counts loans per tier.\", \"revised_sql\": null, \"confidence\": 0.9}"
+        },
+        {
+          "role": "user",
+          "content": "Schema:\nCREATE TABLE members (member_id VARCHAR PRIMARY KEY, name VARCHAR, tier VARCHAR);\nCREATE TABLE books (book_id VARCHAR PRIMARY KEY, title VARCHAR, genre VARCHAR);\nCREATE TABLE loans (loan_id VARCHAR PRIMARY KEY, member_id VARCHAR REFERENCES members(member_id),\n                    book_id VARCHAR REFERENCES books(book_id), loan_date DATE, returned BOOLEAN);\n\nQuestion: What are the 3 most borrowed books?\n\nSQL:\nSELECT b.title, COUNT(*) AS loans FROM loans l JOIN books b ON l.book_id = b.book_id GROUP BY b.title ORDER BY loans DESC;\n\nResult:\n[{\"title\": \"Dune\", \"loans\": 9}, {\"title\": \"Emma\", \"loans\": 7}, {\"title\": \"Ulysses\", \"loans\": 6}, {\"title\": \"Beloved\", \"loans\": 4}]"
+        },
+        {
+          "role": "assistant",
+          "content": "{\"verdict\": \"incorrect\", \"issues\": [{\"description\": \"The question asks for the top 3 books but the query returns every book.\", \"evidence\": \"There is no LIMIT 3; the result has 4 rows.\"}], \"explanation\": \"Ranking is right but the result is not restricted to three books.\", \"revised_sql\": \"SELECT b.title, COUNT(*) AS loans FROM loans l JOIN books b ON l.book_id = b.book_id GROUP BY b.title ORDER BY loans DESC LIMIT 3;\", \"confidence\": 0.95}"
+        },
+        {
+          "role": "user",
+          "content": "Schema:\n-- Business definitions (shown to the LLM with the schema):\n-- * revenue = gross item revenue, SUM(order_items.quantity * order_items.unit_price), before discounts.\n-- * order_discounts lists discounts applied to an order; an order can have several.\n-- * a share or rate is a fraction between 0 and 1; a percentage is between 0 and 100.\n-- * money columns are in dollars unless the column name says otherwise (shipping_cost_cents is in cents).\n-- * an order can be split into several shipments; delivered_date is NULL while a shipment is in transit.\n-- * customer_profiles columns are NULL when the value was never recorded.\n\nCREATE TABLE customers (\n    customer_id VARCHAR PRIMARY KEY,\n    customer_name VARCHAR NOT NULL,\n    segment VARCHAR NOT NULL,\n    region VARCHAR NOT NULL\n);\n\nCREATE TABLE products (\n    product_id VARCHAR PRIMARY KEY,\n    product_name VARCHAR NOT NULL,\n    category VARCHAR NOT NULL\n);\n\nCREATE TABLE orders (\n    order_id VARCHAR PRIMARY KEY,\n    customer_id VARCHAR NOT NULL,\n    order_date DATE NOT NULL,\n    status VARCHAR NOT NULL,\n    sales_channel VARCHAR NOT NULL,\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id)\n);\n\nCREATE TABLE order_discounts (\n    discount_id VARCHAR PRIMARY KEY,\n    order_id VARCHAR NOT NULL,\n    discount_code VARCHAR NOT NULL,\n    discount_amount DECIMAL(10, 2) NOT NULL,\n    FOREIGN KEY (order_id) REFERENCES orders(order_id)\n);\n\nCREATE TABLE order_items (\n    order_id VARCHAR NOT NULL,\n    customer_id VARCHAR NOT NULL,\n    product_id VARCHAR NOT NULL,\n    quantity INTEGER NOT NULL,\n    unit_price DECIMAL(10, 2) NOT NULL,\n    PRIMARY KEY (order_id, product_id),\n    FOREIGN KEY (order_id) REFERENCES orders(order_id),\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id),\n    FOREIGN KEY (product_id) REFERENCES products(product_id)\n);\n\nCREATE TABLE shipments (\n    shipment_id VARCHAR PRIMARY KEY,\n    order_id VARCHAR NOT NULL,\n    carrier VARCHAR NOT NULL,\n    shipped_date DATE NOT NULL,\n    delivered_date DATE,\n    shipping_cost_cents INTEGER NOT NULL,\n    FOREIGN KEY (order_id) REFERENCES orders(order_id)\n);\n\nCREATE TABLE customer_profiles (\n    customer_id VARCHAR PRIMARY KEY,\n    signup_channel VARCHAR,\n    age INTEGER,\n    newsletter BOOLEAN NOT NULL,\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id)\n);\n\nQuestion: What is the total item revenue of completed orders for each shipping carrier?\n\nYour plan:\n1. Filter orders to completed status, checking the exact status values/casing in the data.\n2. Join completed orders to order_items on order_id to compute gross item revenue as SUM(quantity * unit_price) per order.\n3. Join shipments on order_id to associate each completed order with its shipping carrier.\n4. Check whether completed orders have multiple shipments or multiple carriers, since order-level revenue could be duplicated if joined directly to shipments.\n5. Deduplicate to distinct order_id/carrier pairs before summing revenue by carrier, or explicitly decide how to attribute revenue when an order has multiple carriers.\n6. Group by shipments.carrier and return the total item revenue for completed orders per carrier.\n\nYour tool calls:\n1. get_schema({}) -> {\"schema\": \"-- Business definitions (shown to the LLM with the schema):\\n-- * revenue = gross item revenue, SUM(order_items.quantity * order_items.unit_price), before discounts.\\n-- * order_discounts lists discounts applied to an order; an order can have several.\\n-- * a share or rate is a fraction between 0 and 1; a percentage is between 0 and 100.\\n-- * money columns are in dollars unless the column name says otherwise (shipping_cost_cents is in cents).\\n-- * an order can be split into several shipments; delivered_date is NULL while a shipment is in transit.\\n-- * customer_profiles columns a...(truncated)\n2. run_sql({\"query\": \"SELECT status, COUNT(*) FROM orders GROUP BY status\"}) -> {\"columns\": [\"status\", \"count_star()\"], \"rows\": [{\"status\": \"cancelled\", \"count_star()\": 1}, {\"status\": \"completed\", \"count_star()\": 5}], \"row_count\": 2, \"truncated\": false}\n3. run_sql({\"query\": \"SELECT * FROM orders ORDER BY order_id\"}) -> {\"columns\": [\"order_id\", \"customer_id\", \"order_date\", \"status\", \"sales_channel\"], \"rows\": [{\"order_id\": \"O1001\", \"customer_id\": \"C001\", \"order_date\": \"2026-01-05\", \"status\": \"completed\", \"sales_channel\": \"online\"}, {\"order_id\": \"O1002\", \"customer_id\": \"C001\", \"order_date\": \"2026-01-10\", \"status\": \"completed\", \"sales_channel\": \"online\"}, {\"order_id\": \"O1003\", \"customer_id\": \"C002\", \"order_date\": \"2026-01-11\", \"status\": \"completed\", \"sales_channel\": \"retail\"}, {\"order_id\": \"O1004\", \"customer_id\": \"C003\", \"order_date\": \"2026-01-15\", \"status\": \"cancelled\", \"sales_channel\": \"online\"}, {\"order_id\": ...(truncated)\n4. run_sql({\"query\": \"SELECT * FROM shipments ORDER BY order_id, shipment_id\"}) -> {\"columns\": [\"shipment_id\", \"order_id\", \"carrier\", \"shipped_date\", \"delivered_date\", \"shipping_cost_cents\"], \"rows\": [{\"shipment_id\": \"S01\", \"order_id\": \"O1001\", \"carrier\": \"FastShip\", \"shipped_date\": \"2026-01-06\", \"delivered_date\": \"2026-01-09\", \"shipping_cost_cents\": 800}, {\"shipment_id\": \"S02\", \"order_id\": \"O1002\", \"carrier\": \"FastShip\", \"shipped_date\": \"2026-01-11\", \"delivered_date\": null, \"shipping_cost_cents\": 500}, {\"shipment_id\": \"S03\", \"order_id\": \"O1003\", \"carrier\": \"SlowPost\", \"shipped_date\": \"2026-01-13\", \"delivered_date\": \"2026-01-20\", \"shipping_cost_cents\": 300}, {\"shipment_id\": ...(truncated)\n5. run_sql({\"query\": \"SELECT * FROM order_items ORDER BY order_id, product_id\"}) -> {\"columns\": [\"order_id\", \"customer_id\", \"product_id\", \"quantity\", \"unit_price\"], \"rows\": [{\"order_id\": \"O1001\", \"customer_id\": \"C001\", \"product_id\": \"P001\", \"quantity\": 2, \"unit_price\": 10.0}, {\"order_id\": \"O1001\", \"customer_id\": \"C001\", \"product_id\": \"P002\", \"quantity\": 1, \"unit_price\": 20.0}, {\"order_id\": \"O1002\", \"customer_id\": \"C001\", \"product_id\": \"P001\", \"quantity\": 1, \"unit_price\": 10.0}, {\"order_id\": \"O1003\", \"customer_id\": \"C002\", \"product_id\": \"P002\", \"quantity\": 3, \"unit_price\": 20.0}, {\"order_id\": \"O1004\", \"customer_id\": \"C003\", \"product_id\": \"P003\", \"quantity\": 1, \"unit_price\": 50...(truncated)\n6. run_sql({\"query\": \"SELECT s.carrier, SUM(oi.quantity * oi.unit_price) AS total_item_revenue\\nFROM orders o\\nJOIN order_items oi ON oi.order_id = o.order_id\\nJOIN (SELECT DISTINCT order_id, carrier FROM shipments) s ON s.order_id = o.order_id\\nWHERE o.status = 'completed'\\nGROUP BY s.carrier\\nORDER BY s.carrier\"}) -> {\"columns\": [\"carrier\", \"total_item_revenue\"], \"rows\": [{\"carrier\": \"FastShip\", \"total_item_revenue\": 90.0}, {\"carrier\": \"SlowPost\", \"total_item_revenue\": 160.0}], \"row_count\": 2, \"truncated\": false}\n7. run_sql({\"query\": \"SELECT o.order_id, o.status, SUM(oi.quantity*oi.unit_price) AS rev, COUNT(DISTINCT s.carrier) AS n_carriers, COUNT(*) AS n_shipments\\nFROM orders o\\nJOIN order_items oi ON oi.order_id=o.order_id\\nLEFT JOIN shipments s ON s.order_id=o.order_id\\nGROUP BY o.order_id, o.status ORDER BY o.order_id\"}) -> {\"columns\": [\"order_id\", \"status\", \"rev\", \"n_carriers\", \"n_shipments\"], \"rows\": [{\"order_id\": \"O1001\", \"status\": \"completed\", \"rev\": 40.0, \"n_carriers\": 1, \"n_shipments\": 2}, {\"order_id\": \"O1002\", \"status\": \"completed\", \"rev\": 10.0, \"n_carriers\": 1, \"n_shipments\": 1}, {\"order_id\": \"O1003\", \"status\": \"completed\", \"rev\": 60.0, \"n_carriers\": 1, \"n_shipments\": 1}, {\"order_id\": \"O1004\", \"status\": \"cancelled\", \"rev\": 50.0, \"n_carriers\": 0, \"n_shipments\": 1}, {\"order_id\": \"O1005\", \"status\": \"completed\", \"rev\": 200.0, \"n_carriers\": 1, \"n_shipments\": 2}, {\"order_id\": \"O1006\", \"status\": \"completed\", \"re...(truncated)\n\nYour reasoning: Only 'completed' status orders were included (the data contains 'completed' and 'cancelled'). Gross item revenue = SUM(quantity * unit_price) from order_items, before discounts. Because an order can be split into multiple shipments (O1005 has two SlowPost shipments), joining order_items directly to shipments would duplicate revenue; I deduplicated to distinct order_id/carrier pairs first. Each completed order maps to exactly one carrier, so revenue is attributed cleanly: FastShip = O1001 ($40) + O1002 ($10) + O1006 ($40) = $90; SlowPost = O1003 ($60) + O1005 ($100) = $160.\n\nYour final SQL:\nSELECT s.carrier, SUM(oi.quantity * oi.unit_price) AS total_item_revenue\nFROM orders o\nJOIN order_items oi ON oi.order_id = o.order_id\nJOIN (SELECT DISTINCT order_id, carrier FROM shipments) s ON s.order_id = o.order_id\nWHERE o.status = 'completed'\nGROUP BY s.carrier\nORDER BY s.carrier;\n\nResult:\n[{\"carrier\": \"FastShip\", \"total_item_revenue\": 90.0}, {\"carrier\": \"SlowPost\", \"total_item_revenue\": 160.0}]\n\nReview your own analysis above as a strict reviewer."
+        }
+      ],
+      "response": {
+        "role": "assistant",
+        "content": "{\"verdict\":\"correct\",\"issues\":[],\"explanation\":\"The query correctly restricts to completed orders, computes gross item revenue as SUM(quantity * unit_price) before discounts, and deduplicates shipments to distinct order_id/carrier pairs so that multiple shipments for the same order do not duplicate revenue. The diagnostic checks confirm that in this dataset each completed order is associated with exactly one carrier, so the per-carrier attribution is unambiguous.\",\"revised_sql\":null,\"confidence\":0.95}"
+      },
+      "prompt_tokens": 3321,
+      "completion_tokens": 3616,
+      "cost_usd": 0.0,
+      "latency_ms": 66033.7,
+      "temperature": 0.0,
+      "error": null
+    }
+  ],
+  "totals": {
+    "llm_calls": 1,
+    "prompt_tokens": 3321,
+    "completion_tokens": 3616,
+    "cost_usd": 0.0,
+    "llm_latency_ms": 66033.7
+  }
+}

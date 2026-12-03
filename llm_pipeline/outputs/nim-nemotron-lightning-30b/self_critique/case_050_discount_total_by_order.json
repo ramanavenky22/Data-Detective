@@ -1,0 +1,89 @@
+{
+  "case_id": "case_050_discount_total_by_order",
+  "mode": "self_critique",
+  "model": "nim-nemotron-lightning-30b",
+  "model_id": "nvidia/nemotron-3.5-lightning-30b-a3b",
+  "question": "What was the total recorded discount amount on each completed order that had discounts?",
+  "reviewed_sql": "SELECT o.order_id, SUM(od.discount_amount) AS total_discount_amount\nFROM orders o\nJOIN order_discounts od ON o.order_id = od.order_id\nWHERE o.status = 'completed'\nGROUP BY o.order_id\nHAVING SUM(od.discount_amount) > 0\nORDER BY o.order_id",
+  "output": {
+    "flagged": false,
+    "verdict": "correct",
+    "issues": [],
+    "explanation": "The query correctly filters completed orders, joins with order_discounts, sums the discount amount per order, and restricts to orders with a positive total discount, matching the question's request for the total recorded discount amount on each completed order that had discounts.",
+    "revised_sql": null,
+    "confidence": 0.95,
+    "reviewed_execution": {
+      "columns": [
+        "order_id",
+        "total_discount_amount"
+      ],
+      "rows": [
+        {
+          "order_id": "O1001",
+          "total_discount_amount": 7.0
+        },
+        {
+          "order_id": "O1005",
+          "total_discount_amount": 10.0
+        },
+        {
+          "order_id": "O1006",
+          "total_discount_amount": 4.0
+        }
+      ],
+      "row_count": 3,
+      "truncated": false
+    },
+    "trace": []
+  },
+  "error": null,
+  "wall_time_ms": 21363.8,
+  "llm_calls": [
+    {
+      "stage": "self_critic",
+      "messages": [
+        {
+          "role": "system",
+          "content": "You are a careful data analyst. You answer questions about a DuckDB database by writing SQL. You are reviewing a SQL analysis written to answer a question.\n\nDecide whether the query computes exactly what the question asks. A query can run without errors\nand return plausible numbers while still being wrong, so judge its meaning, not just whether it\nruns. Equally, do not invent problems: if the query is correct, say so. Different but equivalent\nformulations (CTEs, subqueries, USING joins, positional GROUP BY, etc.) are correct.\nReview every part of the query against the question:\n- tables and join conditions: are the join keys right, and can any join duplicate rows that are then aggregated?\n- filters: does the set of rows match the population the question describes, including literal values and date boundaries?\n- grouping: is the result at the level the question asks for?\n- aggregation: is the right quantity computed, with the right numerator, denominator and unit of averaging?\n- NULLs and empty results: could they distort the answer?\n\nRespond with a JSON object:\n{\"verdict\": \"correct\" or \"incorrect\",\n \"issues\": [{\"description\": \"<what is wrong>\", \"evidence\": \"<how you know>\"}],\n \"explanation\": \"<short summary of your judgement>\",\n \"revised_sql\": \"<a corrected DuckDB SELECT statement, or null if the query is correct>\",\n \"confidence\": <number between 0 and 1>}\nUse an empty issues list when the verdict is correct."
+        },
+        {
+          "role": "user",
+          "content": "Schema:\nCREATE TABLE members (member_id VARCHAR PRIMARY KEY, name VARCHAR, tier VARCHAR);\nCREATE TABLE books (book_id VARCHAR PRIMARY KEY, title VARCHAR, genre VARCHAR);\nCREATE TABLE loans (loan_id VARCHAR PRIMARY KEY, member_id VARCHAR REFERENCES members(member_id),\n                    book_id VARCHAR REFERENCES books(book_id), loan_date DATE, returned BOOLEAN);\n\nQuestion: How many loans has each member tier made?\n\nSQL:\nSELECT m.tier, COUNT(*) AS loans FROM members m JOIN loans l USING (member_id) GROUP BY 1;\n\nResult:\n[{\"tier\": \"gold\", \"loans\": 14}, {\"tier\": \"standard\", \"loans\": 31}]"
+        },
+        {
+          "role": "assistant",
+          "content": "{\"verdict\": \"correct\", \"issues\": [], \"explanation\": \"Each loan joins to exactly one member, so counting joined rows per tier counts loans per tier.\", \"revised_sql\": null, \"confidence\": 0.9}"
+        },
+        {
+          "role": "user",
+          "content": "Schema:\nCREATE TABLE members (member_id VARCHAR PRIMARY KEY, name VARCHAR, tier VARCHAR);\nCREATE TABLE books (book_id VARCHAR PRIMARY KEY, title VARCHAR, genre VARCHAR);\nCREATE TABLE loans (loan_id VARCHAR PRIMARY KEY, member_id VARCHAR REFERENCES members(member_id),\n                    book_id VARCHAR REFERENCES books(book_id), loan_date DATE, returned BOOLEAN);\n\nQuestion: What are the 3 most borrowed books?\n\nSQL:\nSELECT b.title, COUNT(*) AS loans FROM loans l JOIN books b ON l.book_id = b.book_id GROUP BY b.title ORDER BY loans DESC;\n\nResult:\n[{\"title\": \"Dune\", \"loans\": 9}, {\"title\": \"Emma\", \"loans\": 7}, {\"title\": \"Ulysses\", \"loans\": 6}, {\"title\": \"Beloved\", \"loans\": 4}]"
+        },
+        {
+          "role": "assistant",
+          "content": "{\"verdict\": \"incorrect\", \"issues\": [{\"description\": \"The question asks for the top 3 books but the query returns every book.\", \"evidence\": \"There is no LIMIT 3; the result has 4 rows.\"}], \"explanation\": \"Ranking is right but the result is not restricted to three books.\", \"revised_sql\": \"SELECT b.title, COUNT(*) AS loans FROM loans l JOIN books b ON l.book_id = b.book_id GROUP BY b.title ORDER BY loans DESC LIMIT 3;\", \"confidence\": 0.95}"
+        },
+        {
+          "role": "user",
+          "content": "Schema:\n-- Business definitions (shown to the LLM with the schema):\n-- * revenue = gross item revenue, SUM(order_items.quantity * order_items.unit_price), before discounts.\n-- * order_discounts lists discounts applied to an order; an order can have several.\n-- * a share or rate is a fraction between 0 and 1; a percentage is between 0 and 100.\n-- * money columns are in dollars unless the column name says otherwise (shipping_cost_cents is in cents).\n-- * an order can be split into several shipments; delivered_date is NULL while a shipment is in transit.\n-- * customer_profiles columns are NULL when the value was never recorded.\n\nCREATE TABLE customers (\n    customer_id VARCHAR PRIMARY KEY,\n    customer_name VARCHAR NOT NULL,\n    segment VARCHAR NOT NULL,\n    region VARCHAR NOT NULL\n);\n\nCREATE TABLE products (\n    product_id VARCHAR PRIMARY KEY,\n    product_name VARCHAR NOT NULL,\n    category VARCHAR NOT NULL\n);\n\nCREATE TABLE orders (\n    order_id VARCHAR PRIMARY KEY,\n    customer_id VARCHAR NOT NULL,\n    order_date DATE NOT NULL,\n    status VARCHAR NOT NULL,\n    sales_channel VARCHAR NOT NULL,\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id)\n);\n\nCREATE TABLE order_discounts (\n    discount_id VARCHAR PRIMARY KEY,\n    order_id VARCHAR NOT NULL,\n    discount_code VARCHAR NOT NULL,\n    discount_amount DECIMAL(10, 2) NOT NULL,\n    FOREIGN KEY (order_id) REFERENCES orders(order_id)\n);\n\nCREATE TABLE order_items (\n    order_id VARCHAR NOT NULL,\n    customer_id VARCHAR NOT NULL,\n    product_id VARCHAR NOT NULL,\n    quantity INTEGER NOT NULL,\n    unit_price DECIMAL(10, 2) NOT NULL,\n    PRIMARY KEY (order_id, product_id),\n    FOREIGN KEY (order_id) REFERENCES orders(order_id),\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id),\n    FOREIGN KEY (product_id) REFERENCES products(product_id)\n);\n\nCREATE TABLE shipments (\n    shipment_id VARCHAR PRIMARY KEY,\n    order_id VARCHAR NOT NULL,\n    carrier VARCHAR NOT NULL,\n    shipped_date DATE NOT NULL,\n    delivered_date DATE,\n    shipping_cost_cents INTEGER NOT NULL,\n    FOREIGN KEY (order_id) REFERENCES orders(order_id)\n);\n\nCREATE TABLE customer_profiles (\n    customer_id VARCHAR PRIMARY KEY,\n    signup_channel VARCHAR,\n    age INTEGER,\n    newsletter BOOLEAN NOT NULL,\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id)\n);\n\nQuestion: What was the total recorded discount amount on each completed order that had discounts?\n\nYour plan:\n1. Identify relevant tables: `orders` (contains the `status` column to filter for completed orders) and `order_discounts` (contains per-discount `amount` values, linked to orders via `order_id`). No other tables are needed for this specific question.\n2. Define the population: select rows from `orders` where `status` indicates a completed order (exact value, e.g., 'completed' or 'delivered', must be verified from data) and join with `order_discounts` on `order_id` to restrict to only those orders that have at least one recorded discount.\n3. Specify grouping and aggregation: group the result by `orders.order_id`, aggregate `SUM(order_discounts.discount_amount)` as `total_discount_amount`, and include a HAVING or WHERE clause to keep only groups where the sum is positive (i.e., the order had discounts).\n4. Data checks before trusting results: (1) Verify the exact `status` value that denotes a 'completed' order in the `orders` table, as values may vary; (2) Check for NULL, zero, or negative `discount_amount` entries that could incorrectly affect the sum; (3) Confirm referential integrity between `order_discounts.order_id` and `orders.order_id`; (4) Ensure no duplicate discount records per order that would require using DISTINCT or a different aggregation approach.\n5. Final output specification: a result set listing each completed order that had discounts along with its total recorded discount amount, sorted by `order_id` for readability.\n\nYour tool calls:\n1. get_schema({}) -> {\"schema\": \"-- Business definitions (shown to the LLM with the schema):\\n-- * revenue = gross item revenue, SUM(order_items.quantity * order_items.unit_price), before discounts.\\n-- * order_discounts lists discounts applied to an order; an order can have several.\\n-- * a share or rate is a fraction between 0 and 1; a percentage is between 0 and 100.\\n-- * money columns are in dollars unless the column name says otherwise (shipping_cost_cents is in cents).\\n-- * an order can be split into several shipments; delivered_date is NULL while a shipment is in transit.\\n-- * customer_profiles columns a...(truncated)\n2. inspect_table({\"table_name\": \"orders\"}) -> {\"table\": \"orders\", \"row_count\": 6, \"columns\": {\"order_id\": {\"distinct\": 6, \"nulls\": 0}, \"customer_id\": {\"distinct\": 4, \"nulls\": 0}, \"order_date\": {\"distinct\": 6, \"nulls\": 0}, \"status\": {\"distinct\": 2, \"nulls\": 0}, \"sales_channel\": {\"distinct\": 3, \"nulls\": 0}}, \"sample_rows\": [{\"order_id\": \"O1001\", \"customer_id\": \"C001\", \"order_date\": \"2026-01-05\", \"status\": \"completed\", \"sales_channel\": \"online\"}, {\"order_id\": \"O1002\", \"customer_id\": \"C001\", \"order_date\": \"2026-01-10\", \"status\": \"completed\", \"sales_channel\": \"online\"}, {\"order_id\": \"O1003\", \"customer_id\": \"C002\", \"order_date\": \"2026-01-11\", \"...(truncated)\n3. inspect_table({\"table_name\": \"order_discounts\"}) -> {\"table\": \"order_discounts\", \"row_count\": 4, \"columns\": {\"discount_id\": {\"distinct\": 4, \"nulls\": 0}, \"order_id\": {\"distinct\": 3, \"nulls\": 0}, \"discount_code\": {\"distinct\": 4, \"nulls\": 0}, \"discount_amount\": {\"distinct\": 4, \"nulls\": 0}}, \"sample_rows\": [{\"discount_id\": \"D001\", \"order_id\": \"O1001\", \"discount_code\": \"WELCOME\", \"discount_amount\": 5.0}, {\"discount_id\": \"D002\", \"order_id\": \"O1001\", \"discount_code\": \"BUNDLE\", \"discount_amount\": 2.0}, {\"discount_id\": \"D003\", \"order_id\": \"O1005\", \"discount_code\": \"LOYALTY\", \"discount_amount\": 10.0}, {\"discount_id\": \"D004\", \"order_id\": \"O1006\", \"discoun...(truncated)\n4. run_sql({\"query\": \"SELECT o.order_id, o.status, od.discount_amount, od.discount_code\\nFROM orders o\\nLEFT JOIN order_discounts od ON o.order_id = od.order_id\\nORDER BY o.order_id, od.discount_id\"}) -> {\"columns\": [\"order_id\", \"status\", \"discount_amount\", \"discount_code\"], \"rows\": [{\"order_id\": \"O1001\", \"status\": \"completed\", \"discount_amount\": 5.0, \"discount_code\": \"WELCOME\"}, {\"order_id\": \"O1001\", \"status\": \"completed\", \"discount_amount\": 2.0, \"discount_code\": \"BUNDLE\"}, {\"order_id\": \"O1002\", \"status\": \"completed\", \"discount_amount\": null, \"discount_code\": null}, {\"order_id\": \"O1003\", \"status\": \"completed\", \"discount_amount\": null, \"discount_code\": null}, {\"order_id\": \"O1004\", \"status\": \"cancelled\", \"discount_amount\": null, \"discount_code\": null}, {\"order_id\": \"O1005\", \"status\": \"completed...(truncated)\n5. run_sql({\"query\": \"SELECT o.order_id, SUM(od.discount_amount) AS total_discount_amount\\nFROM orders o\\nJOIN order_discounts od ON o.order_id = od.order_id\\nWHERE o.status = 'completed'\\nGROUP BY o.order_id\\nHAVING SUM(od.discount_amount) > 0\\nORDER BY o.order_id\"}) -> {\"columns\": [\"order_id\", \"total_discount_amount\"], \"rows\": [{\"order_id\": \"O1001\", \"total_discount_amount\": 7.0}, {\"order_id\": \"O1005\", \"total_discount_amount\": 10.0}, {\"order_id\": \"O1006\", \"total_discount_amount\": 4.0}], \"row_count\": 3, \"truncated\": false}\n\nYour reasoning: The query joins the orders and order_discounts tables on order_id, filters for completed orders (status = 'completed'), groups by order_id, and sums the discount_amount for each order. The HAVING clause ensures only orders with a positive total discount are included. Results show:\n- O1001 had two discounts (WELCOME $5.00 + BUNDLE $2.00 = $7.00 total)\n- O1005 had one discount (LOYALTY $10.00)\n- O1006 had one discount (PARTNER $4.00)\nOrders O1002 and O1003 were completed but had no discounts; O1004 was cancelled and excluded.\n\nYour final SQL:\nSELECT o.order_id, SUM(od.discount_amount) AS total_discount_amount\nFROM orders o\nJOIN order_discounts od ON o.order_id = od.order_id\nWHERE o.status = 'completed'\nGROUP BY o.order_id\nHAVING SUM(od.discount_amount) > 0\nORDER BY o.order_id\n\nResult:\n[{\"order_id\": \"O1001\", \"total_discount_amount\": 7.0}, {\"order_id\": \"O1005\", \"total_discount_amount\": 10.0}, {\"order_id\": \"O1006\", \"total_discount_amount\": 4.0}]\n\nReview your own analysis above as a strict reviewer."
+        }
+      ],
+      "response": {
+        "role": "assistant",
+        "content": "{\"verdict\": \"correct\", \"issues\": [], \"explanation\": \"The query correctly filters completed orders, joins with order_discounts, sums the discount amount per order, and restricts to orders with a positive total discount, matching the question's request for the total recorded discount amount on each completed order that had discounts.\", \"revised_sql\": null, \"confidence\": 0.95}"
+      },
+      "prompt_tokens": 3199,
+      "completion_tokens": 1246,
+      "cost_usd": 0.0,
+      "latency_ms": 9380.8,
+      "temperature": 0.0,
+      "error": null
+    }
+  ],
+  "totals": {
+    "llm_calls": 1,
+    "prompt_tokens": 3199,
+    "completion_tokens": 1246,
+    "cost_usd": 0.0,
+    "llm_latency_ms": 9380.8
+  }
+}

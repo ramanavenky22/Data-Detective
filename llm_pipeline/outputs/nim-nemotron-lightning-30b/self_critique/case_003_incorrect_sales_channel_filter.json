@@ -1,0 +1,79 @@
+{
+  "case_id": "case_003_incorrect_sales_channel_filter",
+  "mode": "self_critique",
+  "model": "nim-nemotron-lightning-30b",
+  "model_id": "nvidia/nemotron-3.5-lightning-30b-a3b",
+  "question": "What is the total revenue from completed online orders?",
+  "reviewed_sql": "SELECT SUM(order_items.quantity * order_items.unit_price) AS total_revenue\nFROM order_items\nJOIN orders ON order_items.order_id = orders.order_id\nWHERE orders.status = 'completed' AND orders.sales_channel = 'online'",
+  "output": {
+    "flagged": false,
+    "verdict": "correct",
+    "issues": [],
+    "explanation": "The query correctly computes total gross revenue from completed online orders by summing quantity*unit_price for orders with status='completed' and sales_channel='online', excluding discounts as per business definition. Data quality checks confirm no duplicates, NULLs, or mis\u2011filtered statuses.",
+    "revised_sql": null,
+    "confidence": 0.98,
+    "reviewed_execution": {
+      "columns": [
+        "total_revenue"
+      ],
+      "rows": [
+        {
+          "total_revenue": 50.0
+        }
+      ],
+      "row_count": 1,
+      "truncated": false
+    },
+    "trace": []
+  },
+  "error": null,
+  "wall_time_ms": 24273.7,
+  "llm_calls": [
+    {
+      "stage": "self_critic",
+      "messages": [
+        {
+          "role": "system",
+          "content": "You are a careful data analyst. You answer questions about a DuckDB database by writing SQL. You are reviewing a SQL analysis written to answer a question.\n\nDecide whether the query computes exactly what the question asks. A query can run without errors\nand return plausible numbers while still being wrong, so judge its meaning, not just whether it\nruns. Equally, do not invent problems: if the query is correct, say so. Different but equivalent\nformulations (CTEs, subqueries, USING joins, positional GROUP BY, etc.) are correct.\nReview every part of the query against the question:\n- tables and join conditions: are the join keys right, and can any join duplicate rows that are then aggregated?\n- filters: does the set of rows match the population the question describes, including literal values and date boundaries?\n- grouping: is the result at the level the question asks for?\n- aggregation: is the right quantity computed, with the right numerator, denominator and unit of averaging?\n- NULLs and empty results: could they distort the answer?\n\nRespond with a JSON object:\n{\"verdict\": \"correct\" or \"incorrect\",\n \"issues\": [{\"description\": \"<what is wrong>\", \"evidence\": \"<how you know>\"}],\n \"explanation\": \"<short summary of your judgement>\",\n \"revised_sql\": \"<a corrected DuckDB SELECT statement, or null if the query is correct>\",\n \"confidence\": <number between 0 and 1>}\nUse an empty issues list when the verdict is correct."
+        },
+        {
+          "role": "user",
+          "content": "Schema:\nCREATE TABLE members (member_id VARCHAR PRIMARY KEY, name VARCHAR, tier VARCHAR);\nCREATE TABLE books (book_id VARCHAR PRIMARY KEY, title VARCHAR, genre VARCHAR);\nCREATE TABLE loans (loan_id VARCHAR PRIMARY KEY, member_id VARCHAR REFERENCES members(member_id),\n                    book_id VARCHAR REFERENCES books(book_id), loan_date DATE, returned BOOLEAN);\n\nQuestion: How many loans has each member tier made?\n\nSQL:\nSELECT m.tier, COUNT(*) AS loans FROM members m JOIN loans l USING (member_id) GROUP BY 1;\n\nResult:\n[{\"tier\": \"gold\", \"loans\": 14}, {\"tier\": \"standard\", \"loans\": 31}]"
+        },
+        {
+          "role": "assistant",
+          "content": "{\"verdict\": \"correct\", \"issues\": [], \"explanation\": \"Each loan joins to exactly one member, so counting joined rows per tier counts loans per tier.\", \"revised_sql\": null, \"confidence\": 0.9}"
+        },
+        {
+          "role": "user",
+          "content": "Schema:\nCREATE TABLE members (member_id VARCHAR PRIMARY KEY, name VARCHAR, tier VARCHAR);\nCREATE TABLE books (book_id VARCHAR PRIMARY KEY, title VARCHAR, genre VARCHAR);\nCREATE TABLE loans (loan_id VARCHAR PRIMARY KEY, member_id VARCHAR REFERENCES members(member_id),\n                    book_id VARCHAR REFERENCES books(book_id), loan_date DATE, returned BOOLEAN);\n\nQuestion: What are the 3 most borrowed books?\n\nSQL:\nSELECT b.title, COUNT(*) AS loans FROM loans l JOIN books b ON l.book_id = b.book_id GROUP BY b.title ORDER BY loans DESC;\n\nResult:\n[{\"title\": \"Dune\", \"loans\": 9}, {\"title\": \"Emma\", \"loans\": 7}, {\"title\": \"Ulysses\", \"loans\": 6}, {\"title\": \"Beloved\", \"loans\": 4}]"
+        },
+        {
+          "role": "assistant",
+          "content": "{\"verdict\": \"incorrect\", \"issues\": [{\"description\": \"The question asks for the top 3 books but the query returns every book.\", \"evidence\": \"There is no LIMIT 3; the result has 4 rows.\"}], \"explanation\": \"Ranking is right but the result is not restricted to three books.\", \"revised_sql\": \"SELECT b.title, COUNT(*) AS loans FROM loans l JOIN books b ON l.book_id = b.book_id GROUP BY b.title ORDER BY loans DESC LIMIT 3;\", \"confidence\": 0.95}"
+        },
+        {
+          "role": "user",
+          "content": "Schema:\n-- Business definitions (shown to the LLM with the schema):\n-- * revenue = gross item revenue, SUM(order_items.quantity * order_items.unit_price), before discounts.\n-- * order_discounts lists discounts applied to an order; an order can have several.\n-- * a share or rate is a fraction between 0 and 1; a percentage is between 0 and 100.\n-- * money columns are in dollars unless the column name says otherwise (shipping_cost_cents is in cents).\n-- * an order can be split into several shipments; delivered_date is NULL while a shipment is in transit.\n-- * customer_profiles columns are NULL when the value was never recorded.\n\nCREATE TABLE customers (\n    customer_id VARCHAR PRIMARY KEY,\n    customer_name VARCHAR NOT NULL,\n    segment VARCHAR NOT NULL,\n    region VARCHAR NOT NULL\n);\n\nCREATE TABLE products (\n    product_id VARCHAR PRIMARY KEY,\n    product_name VARCHAR NOT NULL,\n    category VARCHAR NOT NULL\n);\n\nCREATE TABLE orders (\n    order_id VARCHAR PRIMARY KEY,\n    customer_id VARCHAR NOT NULL,\n    order_date DATE NOT NULL,\n    status VARCHAR NOT NULL,\n    sales_channel VARCHAR NOT NULL,\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id)\n);\n\nCREATE TABLE order_discounts (\n    discount_id VARCHAR PRIMARY KEY,\n    order_id VARCHAR NOT NULL,\n    discount_code VARCHAR NOT NULL,\n    discount_amount DECIMAL(10, 2) NOT NULL,\n    FOREIGN KEY (order_id) REFERENCES orders(order_id)\n);\n\nCREATE TABLE order_items (\n    order_id VARCHAR NOT NULL,\n    customer_id VARCHAR NOT NULL,\n    product_id VARCHAR NOT NULL,\n    quantity INTEGER NOT NULL,\n    unit_price DECIMAL(10, 2) NOT NULL,\n    PRIMARY KEY (order_id, product_id),\n    FOREIGN KEY (order_id) REFERENCES orders(order_id),\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id),\n    FOREIGN KEY (product_id) REFERENCES products(product_id)\n);\n\nCREATE TABLE shipments (\n    shipment_id VARCHAR PRIMARY KEY,\n    order_id VARCHAR NOT NULL,\n    carrier VARCHAR NOT NULL,\n    shipped_date DATE NOT NULL,\n    delivered_date DATE,\n    shipping_cost_cents INTEGER NOT NULL,\n    FOREIGN KEY (order_id) REFERENCES orders(order_id)\n);\n\nCREATE TABLE customer_profiles (\n    customer_id VARCHAR PRIMARY KEY,\n    signup_channel VARCHAR,\n    age INTEGER,\n    newsletter BOOLEAN NOT NULL,\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id)\n);\n\nQuestion: What is the total revenue from completed online orders?\n\nYour plan:\n1. Identify tables and relationships: orders (status, sales_channel) joined to order_items (quantity, unit_price) on order_id. Per the revenue definition, order_discounts are excluded as revenue is gross and before discounts. Other tables (customers, products, shipments, customer_profiles) are not required for this metric.\n2. Define the row population: filter orders where status indicates a completed order and sales_channel = 'online'. The resulting order_ids form the population; only order_items linked to these orders are included in the revenue sum.\n3. Specify the aggregation: compute SUM(order_items.quantity * order_items.unit_price) across the filtered order_items. Per business rules, this yields gross revenue in dollars before any discounts are applied; no discount subtraction is performed.\n4. Data quality checks before trusting results: (a) verify distinct values in orders.status and orders.sales_channel to confirm correct filter criteria; (b) check for NULLs or invalid values in order_items.quantity and order_items.unit_price; (c) check for duplicate (order_id, product_id) entries in order_items that could inflate the sum; (d) confirm the business meaning of 'completed' status and ensure canceled/pending orders are excluded; (e) validate that order_discounts are not being incorrectly factored into the total.\n5. Final output specification: a single dollar amount representing total revenue from completed online orders, accompanied by a summary of applied filters and check results for audit and reporting purposes.\n\nYour tool calls:\n1. get_schema({}) -> {\"schema\": \"-- Business definitions (shown to the LLM with the schema):\\n-- * revenue = gross item revenue, SUM(order_items.quantity * order_items.unit_price), before discounts.\\n-- * order_discounts lists discounts applied to an order; an order can have several.\\n-- * a share or rate is a fraction between 0 and 1; a percentage is between 0 and 100.\\n-- * money columns are in dollars unless the column name says otherwise (shipping_cost_cents is in cents).\\n-- * an order can be split into several shipments; delivered_date is NULL while a shipment is in transit.\\n-- * customer_profiles columns a...(truncated)\n2. inspect_table({\"table_name\": \"orders\"}) -> {\"table\": \"orders\", \"row_count\": 6, \"columns\": {\"order_id\": {\"distinct\": 6, \"nulls\": 0}, \"customer_id\": {\"distinct\": 4, \"nulls\": 0}, \"order_date\": {\"distinct\": 6, \"nulls\": 0}, \"status\": {\"distinct\": 2, \"nulls\": 0}, \"sales_channel\": {\"distinct\": 3, \"nulls\": 0}}, \"sample_rows\": [{\"order_id\": \"O1001\", \"customer_id\": \"C001\", \"order_date\": \"2026-01-05\", \"status\": \"completed\", \"sales_channel\": \"online\"}, {\"order_id\": \"O1002\", \"customer_id\": \"C001\", \"order_date\": \"2026-01-10\", \"status\": \"completed\", \"sales_channel\": \"online\"}, {\"order_id\": \"O1003\", \"customer_id\": \"C002\", \"order_date\": \"2026-01-11\", \"...(truncated)\n3. inspect_table({\"table_name\": \"order_items\"}) -> {\"table\": \"order_items\", \"row_count\": 7, \"columns\": {\"order_id\": {\"distinct\": 6, \"nulls\": 0}, \"customer_id\": {\"distinct\": 4, \"nulls\": 0}, \"product_id\": {\"distinct\": 3, \"nulls\": 0}, \"quantity\": {\"distinct\": 4, \"nulls\": 0}, \"unit_price\": {\"distinct\": 3, \"nulls\": 0}}, \"sample_rows\": [{\"order_id\": \"O1001\", \"customer_id\": \"C001\", \"product_id\": \"P001\", \"quantity\": 2, \"unit_price\": 10.0}, {\"order_id\": \"O1001\", \"customer_id\": \"C001\", \"product_id\": \"P002\", \"quantity\": 1, \"unit_price\": 20.0}, {\"order_id\": \"O1002\", \"customer_id\": \"C001\", \"product_id\": \"P001\", \"quantity\": 1, \"unit_price\": 10.0}, {\"order_i...(truncated)\n4. run_sql({\"query\": \"SELECT DISTINCT status FROM orders\"}) -> {\"columns\": [\"status\"], \"rows\": [{\"status\": \"cancelled\"}, {\"status\": \"completed\"}], \"row_count\": 2, \"truncated\": false}\n5. run_sql({\"query\": \"SELECT DISTINCT sales_channel FROM orders\"}) -> {\"columns\": [\"sales_channel\"], \"rows\": [{\"sales_channel\": \"online\"}, {\"sales_channel\": \"retail\"}, {\"sales_channel\": \"partner\"}], \"row_count\": 3, \"truncated\": false}\n6. run_sql({\"query\": \"SELECT * FROM orders WHERE status = 'completed' AND sales_channel = 'online'\"}) -> {\"columns\": [\"order_id\", \"customer_id\", \"order_date\", \"status\", \"sales_channel\"], \"rows\": [{\"order_id\": \"O1001\", \"customer_id\": \"C001\", \"order_date\": \"2026-01-05\", \"status\": \"completed\", \"sales_channel\": \"online\"}, {\"order_id\": \"O1002\", \"customer_id\": \"C001\", \"order_date\": \"2026-01-10\", \"status\": \"completed\", \"sales_channel\": \"online\"}], \"row_count\": 2, \"truncated\": false}\n7. run_sql({\"query\": \"SELECT SUM(order_items.quantity * order_items.unit_price) AS total_revenue\\nFROM order_items\\nJOIN orders ON order_items.order_id = orders.order_id\\nWHERE orders.status = 'completed' AND orders.sales_channel = 'online'\"}) -> {\"columns\": [\"total_revenue\"], \"rows\": [{\"total_revenue\": 50.0}], \"row_count\": 1, \"truncated\": false}\n8. run_sql({\"query\": \"SELECT order_id, SUM(quantity * unit_price) AS order_revenue\\nFROM order_items\\nGROUP BY order_id\\nORDER BY order_id\"}) -> {\"columns\": [\"order_id\", \"order_revenue\"], \"rows\": [{\"order_id\": \"O1001\", \"order_revenue\": 40.0}, {\"order_id\": \"O1002\", \"order_revenue\": 10.0}, {\"order_id\": \"O1003\", \"order_revenue\": 60.0}, {\"order_id\": \"O1004\", \"order_revenue\": 50.0}, {\"order_id\": \"O1005\", \"order_revenue\": 100.0}, {\"order_id\": \"O1006\", \"order_revenue\": 40.0}], \"row_count\": 6, \"truncated\": false}\n\nYour reasoning: The query computes gross revenue from completed online orders by summing order_items.quantity * order_items.unit_price for orders with status='completed' and sales_channel='online'. The two completed online orders are O1001 (revenue $40: 2\u00d7$10 + 1\u00d7$20) and O1002 (revenue $10: 1\u00d7$10), giving a total of $50. Data quality checks confirmed: status values are only 'completed' and 'cancelled'; sales_channel values are 'online', 'retail', 'partner'; no NULLs in quantity/unit_price; primary key (order_id, product_id) prevents duplicates; and revenue is correctly gross (before discounts), with order_discounts not subtracted per business definition.\n\nYour final SQL:\nSELECT SUM(order_items.quantity * order_items.unit_price) AS total_revenue\nFROM order_items\nJOIN orders ON order_items.order_id = orders.order_id\nWHERE orders.status = 'completed' AND orders.sales_channel = 'online'\n\nResult:\n[{\"total_revenue\": 50.0}]\n\nReview your own analysis above as a strict reviewer."
+        }
+      ],
+      "response": {
+        "role": "assistant",
+        "content": "{\"verdict\": \"correct\", \"issues\": [], \"explanation\": \"The query correctly computes total gross revenue from completed online orders by summing quantity*unit_price for orders with status='completed' and sales_channel='online', excluding discounts as per business definition. Data quality checks confirm no duplicates, NULLs, or mis\u2011filtered statuses.\", \"revised_sql\": null, \"confidence\": 0.98}"
+      },
+      "prompt_tokens": 3257,
+      "completion_tokens": 556,
+      "cost_usd": 0.0,
+      "latency_ms": 3882.5,
+      "temperature": 0.0,
+      "error": null
+    }
+  ],
+  "totals": {
+    "llm_calls": 1,
+    "prompt_tokens": 3257,
+    "completion_tokens": 556,
+    "cost_usd": 0.0,
+    "llm_latency_ms": 3882.5
+  }
+}
