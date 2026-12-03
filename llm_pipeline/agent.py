@@ -203,7 +203,7 @@ def analyze(llm: LLM, question: str, *, history: list[dict] | None = None, max_r
         refusal = guardrails.rule_check(question)
         if refusal is None:
             emit({"type": "stage", "stage": "scope_check"})
-            in_scope, reason = guardrails.scope_check(llm, question, schema)
+            in_scope, reason = guardrails.scope_check(llm, question, schema, prompts.session_context(history))
             if not in_scope:
                 refusal = f"This question can't be answered from the order database. {reason}".strip()
         if refusal:

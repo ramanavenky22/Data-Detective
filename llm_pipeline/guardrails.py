@@ -51,10 +51,11 @@ def rule_check(question: str) -> str | None:
     return None
 
 
-def scope_check(llm: LLM, question: str, schema: str) -> tuple[bool, str]:
+def scope_check(llm: LLM, question: str, schema: str, context: str = "") -> tuple[bool, str]:
+    """context: earlier session turns, so follow-ups like "break that down by region" are understood."""
     reply = llm.chat("scope_check", [
         {"role": "system", "content": SCOPE_SYSTEM},
-        {"role": "user", "content": f"Schema:\n{schema}\n\nQuestion: {question}"},
+        {"role": "user", "content": f"Schema:\n{schema}\n\n{context}Question: {question}"},
     ], json_mode=True)
     try:
         value = parse_json(reply["content"])
