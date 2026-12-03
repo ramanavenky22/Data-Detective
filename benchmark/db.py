@@ -16,7 +16,8 @@ BENCHMARK_DIR = Path(__file__).resolve().parent
 DATA_DIR = BENCHMARK_DIR / "data"
 CASES_DIR = BENCHMARK_DIR / "cases"
 SCHEMA_PATH = DATA_DIR / "schema.sql"
-TABLES = ("customers", "products", "orders", "order_discounts", "order_items")
+TABLES = ("customers", "products", "orders", "order_discounts", "order_items", "shipments",
+          "customer_profiles")
 
 
 def sql_string(value: str) -> str:

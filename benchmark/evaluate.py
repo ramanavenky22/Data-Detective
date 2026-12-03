@@ -107,6 +107,17 @@ def score(rows: list[dict], method: str) -> dict:
     def ratio(a, b):
         return round(a / b, 4) if b else None
 
+    by_split = {}
+    for split in sorted({r["split"] for r in rows}):
+        part = [r for r in rows if r["split"] == split]
+        pos = [r for r in part if r["expected_detection"]]
+        neg = [r for r in part if not r["expected_detection"]]
+        by_split[split] = {"n_cases": len(part),
+                           "detection_rate": ratio(sum(r["flagged"] for r in pos), len(pos)),
+                           "false_positive_rate": ratio(sum(r["flagged"] for r in neg), len(neg)),
+                           "tp_fn_fp_tn": [sum(r["flagged"] for r in pos), sum(not r["flagged"] for r in pos),
+                                           sum(r["flagged"] for r in neg), sum(not r["flagged"] for r in neg)]}
+
     return {
         "method": method,
         "n_cases": len(rows),
@@ -119,6 +130,7 @@ def score(rows: list[dict], method: str) -> dict:
         # answers the method lets through.
         "accepted_answer_accuracy": ratio(sum(r["candidate_correct"] for r in accepted), len(accepted)),
         "detection_by_error_type": {k: ratio(sum(v), len(v)) for k, v in sorted(by_type.items())},
+        "by_split": by_split,
         "mean_latency_ms": round(sum(latencies) / len(latencies), 2) if latencies else None,
     }
 
@@ -221,7 +233,8 @@ def main() -> int:
         else:
             continue
 
-        base = {"case_id": case["case_id"], "candidate_source": source, "error_type": error_type,
+        base = {"case_id": case["case_id"], "split": case.get("split", "v1"),
+                "candidate_source": source, "error_type": error_type,
                 "expected_detection": label, "candidate_correct": candidate_correct}
         verdict_log[case["case_id"]] = {"question": case["question"], "candidate_source": source,
                                         "candidate_sql": candidate, "methods": {}}
@@ -285,6 +298,18 @@ def main() -> int:
               "|---|" + "---:|" * len(error_types)]
     for m in metrics:
         lines.append(f"| {m['method']} | " + " | ".join(pct(m["detection_by_error_type"].get(t)) for t in error_types) + " |")
+    splits = sorted({k for m in metrics for k in m["by_split"]})
+    if len(splits) > 1:
+        lines += ["", "By split (v1 = original cases the verifier was developed on; v2 = cases added later):", "",
+                  "| Method | " + " | ".join(f"{s} detection | {s} FPR | {s} TP/FN/FP/TN" for s in splits) + " |",
+                  "|---|" + "---:|---:|---|" * len(splits)]
+        for m in metrics:
+            cells = []
+            for split in splits:
+                part = m["by_split"].get(split)
+                cells += ([pct(part["detection_rate"]), pct(part["false_positive_rate"]),
+                           "/".join(map(str, part["tp_fn_fp_tn"]))] if part else ["n/a"] * 3)
+            lines.append(f"| {m['method']} | " + " | ".join(cells) + " |")
     table = "\n".join(lines)
     (args.out / "metrics.md").write_text(table + "\n", encoding="utf-8")
     print(table)

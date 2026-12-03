@@ -2,6 +2,9 @@
 -- * revenue = gross item revenue, SUM(order_items.quantity * order_items.unit_price), before discounts.
 -- * order_discounts lists discounts applied to an order; an order can have several.
 -- * a share or rate is a fraction between 0 and 1; a percentage is between 0 and 100.
+-- * money columns are in dollars unless the column name says otherwise (shipping_cost_cents is in cents).
+-- * an order can be split into several shipments; delivered_date is NULL while a shipment is in transit.
+-- * customer_profiles columns are NULL when the value was never recorded.
 
 CREATE TABLE customers (
     customer_id VARCHAR PRIMARY KEY,
@@ -43,4 +46,22 @@ CREATE TABLE order_items (
     FOREIGN KEY (order_id) REFERENCES orders(order_id),
     FOREIGN KEY (customer_id) REFERENCES customers(customer_id),
     FOREIGN KEY (product_id) REFERENCES products(product_id)
+);
+
+CREATE TABLE shipments (
+    shipment_id VARCHAR PRIMARY KEY,
+    order_id VARCHAR NOT NULL,
+    carrier VARCHAR NOT NULL,
+    shipped_date DATE NOT NULL,
+    delivered_date DATE,
+    shipping_cost_cents INTEGER NOT NULL,
+    FOREIGN KEY (order_id) REFERENCES orders(order_id)
+);
+
+CREATE TABLE customer_profiles (
+    customer_id VARCHAR PRIMARY KEY,
+    signup_channel VARCHAR,
+    age INTEGER,
+    newsletter BOOLEAN NOT NULL,
+    FOREIGN KEY (customer_id) REFERENCES customers(customer_id)
 );
