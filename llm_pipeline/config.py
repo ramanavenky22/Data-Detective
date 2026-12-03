@@ -31,6 +31,7 @@ class ModelConfig:
     input_price: float     # USD per 1M input tokens
     output_price: float    # USD per 1M output tokens
     timeout_s: float = 90.0  # per request; a timed-out request is retried
+    rpm: float | None = None  # requests per minute allowed by the provider (None = no limit)
 
     def api_key(self) -> str:
         if self.api_key_env is None:
@@ -44,9 +45,29 @@ class ModelConfig:
         return (prompt_tokens * self.input_price + completion_tokens * self.output_price) / 1_000_000
 
 
+NIM_BASE_URL = os.environ.get("NIM_BASE_URL", "https://integrate.api.nvidia.com/v1")
+NIM_RPM = float(os.environ.get("NIM_RPM", "20"))  # the free NIM tier returns 429 above 20 requests/minute
+
+
+def _nim(name: str, model_id: str, open_source: bool) -> ModelConfig:
+    """A model served by NVIDIA NIM (OpenAI-compatible). Prices are 0: free-tier credits."""
+    return ModelConfig(name=name, model_id=model_id, base_url=NIM_BASE_URL, api_key_env="NVIDIA_API_KEY",
+                       open_source=open_source, input_price=0.0, output_price=0.0, timeout_s=180.0,
+                       rpm=NIM_RPM)
+
+
+# The three models of the main comparison. All three answered JSON-mode and tool-call smoke
+# tests on NIM (gemma-3 returned 404; glm-5.3-flash and kimi-k3.1-pro were overloaded).
+COMPARISON_MODELS = ("nim-mistral-large-4", "nim-nemotron-lightning-30b", "nim-laguna-xs")
+
 MODELS = {
     m.name: m
     for m in (
+        _nim("nim-mistral-large-4", "mistralai/mistral-large-4-1t-a52b", open_source=True),   # large, general
+        _nim("nim-nemotron-lightning-30b", "nvidia/nemotron-3.5-lightning-30b-a3b", open_source=True),  # mid MoE
+        # Small code-focused model. Weight licence not verified, so not counted as open-source.
+        _nim("nim-laguna-xs", "poolside/laguna-xs-2.1", open_source=False),
+        # Earlier runs (outputs kept for reference).
         ModelConfig(
             name="qwen2.5-coder-7b",
             model_id="qwen2.5-coder:7b",

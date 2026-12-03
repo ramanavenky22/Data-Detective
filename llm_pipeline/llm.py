@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 import sys
+import threading
 import time
 from dataclasses import dataclass, field
 
@@ -23,6 +24,29 @@ def _retry_delay(exc: Exception, attempt: int) -> float:
         return min(float(header) + 1, 90.0)
     except (TypeError, ValueError):
         return min(5 * 2 ** attempt, 90.0)
+
+
+class RateLimiter:
+    """Spaces request starts at least 60/rpm seconds apart, per provider endpoint.
+
+    Shared by every LLM object in the process (all models on one endpoint share the
+    provider's quota), and counting retries too, so a run never bursts past the limit.
+    """
+
+    _lock = threading.Lock()
+    _next_slot: dict[str, float] = {}
+
+    @classmethod
+    def wait(cls, key: str, rpm: float | None) -> None:
+        if not rpm:
+            return
+        interval = 60.0 / rpm
+        with cls._lock:
+            now = time.monotonic()
+            start = max(now, cls._next_slot.get(key, 0.0))
+            cls._next_slot[key] = start + interval
+        if start > now:
+            time.sleep(start - now)
 
 
 @dataclass
@@ -65,6 +89,7 @@ class LLM:
         sent = json.loads(json.dumps(messages))
         last_error = None
         for attempt in range(self.max_retries):
+            RateLimiter.wait(self.model.base_url, self.model.rpm)
             start = time.perf_counter()
             try:
                 response = self.client.chat.completions.create(**kwargs)
