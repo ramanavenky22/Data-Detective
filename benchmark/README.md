@@ -50,33 +50,34 @@ Case files contain ground truth for local validation. Do not include `correct_sq
 The candidate SQL can come from two places:
 
 - **Hand-written bugs (default).** The candidate is each case's `buggy_sql`, and the label is its `expected_detection`. This tests whether the verifier catches errors planted on purpose.
-- **External SQL, e.g. from the LLM pipeline (`--candidates`).** Nobody hand-labels these queries. The label comes from running the query and comparing its result with `expected_correct_result`, ignoring column names. A mismatch means the verifier should flag it.
+- **External SQL, e.g. from the LLM pipeline (`--candidates`).** Nobody hand-labels these queries. The label comes from running the query and comparing its result with `expected_correct_result`, ignoring column names (and, for cases that list `answer_columns`, also accepting a result without helper columns such as a count). A mismatch means the verifier should flag it. Non-SELECT candidates (e.g. a generated `DELETE`) are never executed and count as wrong.
 
 ## Deterministic Verifier
 
-`verifier.py` runs a candidate query in DuckDB, applies the checks below, and returns a verdict. Each check returns pass, fail or skip with an evidence string, for example "10 joined rows for 7 distinct order_items rows (x1.43)". A query is flagged if any check fails. The only question-specific input is the case's `verification_spec`, which is written from the question text alone (see [CASE_FORMAT.md](cases/CASE_FORMAT.md)).
+`verifier.py` runs a candidate query in DuckDB, applies the checks below, and returns a verdict. Each check returns pass, fail or skip with an evidence string, for example "10 joined rows for 7 distinct order_items rows (x1.43)". A query is flagged if any check fails. A candidate that is not a single read-only `SELECT` is flagged by a `read_only` check and never executed. The join, fan-out and filter checks run in every row-defining scope: the outer query, each CTE and each `FROM`/`JOIN` subquery. The only question-specific input is the case's `verification_spec`, which is written from the question text alone (see [CASE_FORMAT.md](cases/CASE_FORMAT.md)).
 
 | Check | Evidence | What it catches |
 |---|---|---|
 | `executes` | execution | The query fails to run |
 | `join_keys` | static (query + schema) | A join predicate that is not a declared FK→PK relationship |
-| `required_filters` | static | A filter stated in the question (e.g. completed orders) that no row-defining `WHERE` enforces. The outer query, CTEs and `FROM` subqueries count. `EXISTS`, `IN` and `CASE` do not |
-| `grouping` | static | GROUP BY columns that differ from the level the question asks for. If the outer query only passes rows through, the CTE's GROUP BY is used |
+| `required_filters` | static (plus stored values in the full verifier) | A filter stated in the question (e.g. completed orders) that nothing restricting the aggregated rows enforces. Counts: top-level `AND` conditions of a `WHERE` or inner-join `ON`, and the subquery of a semi-join (`key IN (SELECT ...)`, correlated `EXISTS`). Does not count: `OR` branches, `CASE`, uncorrelated `EXISTS`, outer-join `ON`, or an `IN` list with extra values. With the stored values, `<> 'cancelled'`, `NOT IN` and `LOWER(col) = 'v'` count when they leave exactly the required value |
+| `grouping` | static | GROUP BY columns that differ from the level the question asks for. If the outer query only passes rows through, the CTE's GROUP BY is used. `GROUP BY ALL` and positional `GROUP BY 1, 2` are resolved |
 | `join_fanout` | execution (probe query) | Joins that duplicate rows of a table under `SUM`/`AVG` (joined rows > distinct PKs) |
-| `filter_literal_domain` | execution | A string filter literal that matches 0 rows in its column |
-| `result_sanity` | execution | Empty result, NULLs, or rates outside [0, 1] |
+| `filter_literal_domain` | execution | A string literal in a `WHERE` or `JOIN ON` equality that matches 0 rows in its column |
+| `result_sanity` | execution | Empty result, NULLs, or a rate outside [0, 1]. Only fractional columns are checked (integer columns are counts); a column named `pct`/`percent` may use 0–100 |
 
 ## Running It
 
-Install the dependencies (`duckdb`, `sqlglot`, `matplotlib`) and run from the repository root:
+Install the dependencies (`duckdb`, `sqlglot`, `matplotlib`, `pytest`) and run from the repository root (the same commands work in PowerShell and bash):
 
 ```bash
 python -m pip install -r benchmark/requirements.txt
 python benchmark/validate_benchmark.py
 python benchmark/evaluate.py
+python -m pytest tests
 ```
 
-The validator finds every `cases/*.json` file and loads the schema and CSVs into an in-memory DuckDB database. It checks that both queries match their expected results, and that `expected_detection` agrees with whether the two results differ. No persistent database file is needed.
+`tests/` holds regression tests for the verifier, the evaluator and the pipeline's SQL guard and reply parsing. The validator finds every `cases/*.json` file and loads the schema and CSVs into an in-memory DuckDB database. It checks that both queries match their expected results, and that `expected_detection` agrees with whether the two results differ. No persistent database file is needed.
 
 The evaluator re-checks the ground truth first, then scores five methods on every case. Together they form an ablation over the evidence each method uses:
 
@@ -107,7 +108,7 @@ Pass the generated queries as JSON keyed by case ID:
 python benchmark/evaluate.py --candidates llm_sql.json
 ```
 
-Only the listed cases are evaluated, and results go to `results/<file name>/` so they don't overwrite the hand-written results. Several cases share a question (e.g. `case_001`, `case_006` and `case_101`), so a generated query only needs to be listed under one of them. Each case's `verification_spec` is applied. A query that fails to run counts as wrong.
+Only the listed cases are evaluated, and results go to `results/<input folder>/<input file name>/` (e.g. `results/gemini-flash/candidates_tool_using/`), so one model's results never overwrite another's or the hand-written results. `--predictions` on its own also gets its own folder. Use `--out DIR` to choose another folder. Several cases share a question (e.g. `case_001`, `case_006` and `case_101`), so a generated query only needs to be listed under one of them. Each case's `verification_spec` is applied. A query that fails to run counts as wrong.
 
 Caveats:
 
@@ -146,9 +147,26 @@ What the results show:
 
 Limitations: the benchmark is small, synthetic, and written by the same people who wrote the verifier. These numbers show the method works, not how it generalizes. The candidate queries are hand-written bugs, not LLM output.
 
+### LLM-generated SQL
+
+The saved pipeline outputs in `llm_pipeline/outputs/` are judged with `--candidates`. Results are in `results/<model>/`. Each model answered the 13 unique questions once per mode. "Wrong" means the result differs from the trusted one.
+
+| Model / SQL source | Wrong answers | full_verifier detection | full_verifier false positives | LLM self-critique detection | Self-critique false positives |
+|---|---:|---:|---:|---:|---:|
+| qwen2.5-coder-7b, tool-using | 8 of 13 | 88% (7/8) | 0% (0/5) | 50% (4/8) | 0% (0/5) |
+| gemini-flash, tool-using | 1 of 13 | 0% (0/1) | 0% (0/12) | 0% (0/1) | 17% (2/12) |
+
+On the hand-written buggy queries (22 cases, `critique_given` mode), the LLM critic caught 92% (Gemini) and 33% (Qwen) with no false positives, against 75% for the full verifier.
+
+Caveats:
+
+- Gemini's only wrong tool-using answer (case 015) subtracts discounts from revenue. The prompts used for these runs did not define revenue; `schema.sql` now does (gross item revenue, before discounts), so this case needs a re-run before it is read as a model error. Rows marked as wrong in direct mode are mostly guessed literals (`'Completed'`, `'Online'`) that return empty or NULL results, because direct mode sees the schema but not the data.
+- **Fixes made after seeing these outputs.** Running the verifier on this LLM SQL exposed false positives on `LOWER(status) = 'completed'` and on `order_id IN (SELECT ... WHERE status = 'completed')`. `required_filters` was fixed to accept both, so the 0% false-positive rate above is measured on the same queries that drove the fix. It needs confirming on fresh runs.
+- The `critique_given_tools`, `critique_given_evidence` and `critique_given_plain` ablations have run on case_001 only.
+
 ## Next Steps
 
-1. Run the LLM pipeline (direct, tool-using, self-critique) on these questions. Judge its SQL with `--candidates` and score self-critique verdicts with `--predictions`.
+1. Re-run the LLM pipeline for both models now that `schema.sql` defines revenue and share, add a third model, and run the critic ablations on all 22 cases.
 2. Add general checks for the three known misses: date-range boundaries, aggregation grain, and filters inside scalar subqueries. Test them on fresh held-out cases the checks were not designed against, and report those separately from the current cases.
 3. Add missing-value cases, which need NULLs added to the data.
 4. Grow the benchmark toward the 50-task target, ideally with cases written by someone who has not seen the verifier.

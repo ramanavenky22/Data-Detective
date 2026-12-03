@@ -20,10 +20,10 @@ Raw records go to outputs/<model>/<mode>/<case_id>.json. Exports in outputs/<mod
       -> python benchmark/evaluate.py --predictions FILE
   summary.json                        tokens, cost, latency and failures per mode
 
-Usage (from the repository root):
-  .venv/bin/python llm_pipeline/run.py --model qwen2.5-coder-7b --modes direct,tool_using,self_critique,critique_given
-  .venv/bin/python llm_pipeline/run.py --model qwen2.5-coder-7b --cases case_001_wrong_join
-  .venv/bin/python llm_pipeline/run.py --model qwen2.5-coder-7b --export-only
+Usage (from the repository root, with the virtual environment active; works in PowerShell and bash):
+  python llm_pipeline/run.py --model qwen2.5-coder-7b --modes direct,tool_using,self_critique,critique_given
+  python llm_pipeline/run.py --model qwen2.5-coder-7b --cases case_001_wrong_join
+  python llm_pipeline/run.py --model qwen2.5-coder-7b --export-only
 """
 
 from __future__ import annotations

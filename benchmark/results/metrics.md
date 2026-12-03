@@ -1,10 +1,10 @@
-| Method | Detection rate | False-positive rate | Precision | Accuracy | Accepted-answer accuracy | TP/FN/FP/TN |
-|---|---:|---:|---:|---:|---:|---|
-| execution_success | 0% | 0% | n/a | 45% | 45% | 0/12/0/10 |
-| static_checks | 58% | 0% | 100% | 77% | 67% | 7/5/0/10 |
-| execution_checks | 33% | 0% | 100% | 64% | 56% | 4/8/0/10 |
-| full_verifier | 75% | 0% | 100% | 86% | 77% | 9/3/0/10 |
-| ground_truth_oracle | 100% | 0% | 100% | 100% | 100% | 12/0/0/10 |
+| Method | Cases | Detection rate | False-positive rate | Precision | Accuracy | Accepted-answer accuracy | TP/FN/FP/TN |
+|---|---:|---:|---:|---:|---:|---:|---|
+| execution_success | 22 | 0% | 0% | n/a | 45% | 45% | 0/12/0/10 |
+| static_checks | 22 | 58% | 0% | 100% | 77% | 67% | 7/5/0/10 |
+| execution_checks | 22 | 33% | 0% | 100% | 64% | 56% | 4/8/0/10 |
+| full_verifier | 22 | 75% | 0% | 100% | 86% | 77% | 9/3/0/10 |
+| ground_truth_oracle | 22 | 100% | 0% | 100% | 100% | 100% | 12/0/0/10 |
 
 Detection rate by error type:
 
