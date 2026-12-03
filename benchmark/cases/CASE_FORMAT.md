@@ -27,8 +27,14 @@ For negative cases, `buggy_sql` holds the harmless variant (the candidate the ve
 - `verification_spec`: what the question itself requires, written from the question text only (never from either query). The deterministic verifier (`benchmark/verifier.py`) reads it; it never reads `correct_sql` or expected results.
   - `required_filters`: list of `{"column": ..., "value": ...}` population restrictions stated in the question (e.g. completed orders only). When the question allows several values of one column, use `{"column": ..., "values": [...]}` (e.g. online or partner orders); the query must then leave exactly that set.
   - `expected_group_by`: column names the answer must be grouped by (`[]` = a single overall value).
-  - `result_type`: `"rate"` when every numeric output must lie in [0, 1].
+  - `result_type`: `"rate"` when the answer is a share. Fractional output columns must lie in [0, 1] (0-100 for a column named `pct`/`percent`); if some columns are named as rates (`share`, `rate`, `ratio`, ...), only those are checked.
+  - `date_range`: `{"column": ..., "start": "YYYY-MM-DD" or null, "end": ...}`, the inclusive range the question states.
+  - `average_over`: `{"key": ...}` when the question asks for an average per entity (e.g. per order: `order_id`).
+  - `missing_values`: list of `{"column": ..., "policy": "exclude"}`, NULLs the question says to leave out rather than fill in or count.
+  - `output_unit`: the unit a money answer must be in, e.g. `"dollars"` when a column stores cents.
+  - `as_of`: `{"date": ..., "columns": [...]}`, time-varying columns that must be read as of the question's date.
 - `variant_of`: see above.
+- `split`: `"v2"` or `"v3"` (absent = `"v1"`). v1 is the original set, v2 was added later with checks written after seeing it, and v3 is the held-out set written by a teammate without seeing those checks. The evaluator reports metrics per split.
 - `answer_columns`: when the trusted result includes helper columns the question does not ask for (e.g. a count next to a percentage), the columns that make up the answer. When grading generated SQL, a result that matches the trusted result restricted to these columns also counts as correct.
 
 Business terms used in questions (revenue, share, percentage) are defined in a comment at the top of `data/schema.sql`, which is shown to the LLM with the schema, so a question has one correct reading.

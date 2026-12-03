@@ -13,3 +13,32 @@ Data Detective is an evaluation-first LLM agent for investigating structured dat
 ## Selected Track
 
 Option 2 — LLMs + AI Agent System
+
+## Repository Layout
+
+| Path | What it holds |
+|---|---|
+| `benchmark/` | The DuckDB dataset, 83 test cases in three splits, the deterministic verifier, the evaluator and all results. Start with [benchmark/README.md](benchmark/README.md). |
+| `llm_pipeline/` | The LLM side: direct generation, the tool-using agent (planner, executor with `get_schema` / `inspect_table` / `run_sql`, critic), self-critique, verify-then-repair, few-shot prompts, model registry and the cross-model report. |
+| `tests/` | Regression tests for the verifier, evaluator, grader and pipeline. |
+
+## Running It
+
+```bash
+python -m pip install -r benchmark/requirements.txt -r llm_pipeline/requirements.txt
+python benchmark/validate_benchmark.py   # check every case against DuckDB
+python benchmark/evaluate.py             # score the verifier on the hand-written cases
+python -m pytest tests
+```
+
+The LLM runs need `NVIDIA_API_KEY` in `.env` (see `.env.example`); requests are paced to 20 per minute. Saved outputs are in `llm_pipeline/outputs/`, so the reports can be rebuilt without calling any model:
+
+```bash
+python llm_pipeline/run.py --model nim-step-5,nim-nemotron-lightning-30b,nim-laguna-xs --workers 3 \
+  --modes direct,tool_using,self_critique,verify_repair,critique_given,critique_given_evidence,critique_given_plain,critique_given_tools
+python llm_pipeline/report.py
+```
+
+## Results
+
+Results, ablations, the held-out split and every caveat are in [benchmark/README.md](benchmark/README.md); the cross-model tables are in [benchmark/results/comparison/comparison.md](benchmark/results/comparison/comparison.md).

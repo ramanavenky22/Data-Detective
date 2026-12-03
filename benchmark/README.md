@@ -232,10 +232,20 @@ Three models served by NVIDIA NIM ran every mode of `llm_pipeline/run.py` on all
 | Nemotron 30B: given / plain / tools / evidence | 94% / 94% / 98% / 100% | 6% / 9% / 3% / 6% |
 | Laguna XS: given / plain / tools / evidence | 78% / 76% / 80% / 96% | 9% / 9% / 12% / 9% |
 
+**Held-out split only.** The 83-case table above mixes in v1 and v2, where the verifier's checks were written after seeing the cases (100% there). On the 28 held-out v3 cases the comparison reverses clearly:
+
+| Critic (v3: 18 buggy, 10 correct) | Detection | False positives |
+|---|---:|---:|
+| Deterministic verifier | 50% (9/18) | 0 of 10 |
+| Step-5: given / plain / tools / evidence | 100% / 100% / 94% / 100% | 0 of 10 in every variant |
+| Nemotron 30B: given / plain / tools / evidence | 100% in every variant | 0 of 10 in every variant |
+| Laguna XS: given / plain / tools / evidence | 78% / 83% / 89% / 89% | 0 / 0 / 1 / 0 of 10 |
+
 What the results show:
 
-- **Reviewing someone else's query is not the same as reviewing your own.** Told to review a single (often planted-bug) query, the two larger models catch more than the verifier (94–98% vs 82%), at a 3–9% false-positive rate. Reviewing their own answers, self-critique caught 8 of 19 wrong answers against the verifier's 12, and its revisions broke two correct answers.
-- **Verifier evidence helps the critics most.** Adding the verifier's check results lifts every model, and lifts the small model most (Laguna 78% to 96%). The verifier is the only method with no false positives on either the hand-written queries or the 614 correct LLM answers.
+- **Told to review a query, the LLM critics beat the verifier on new cases.** On v3 the two larger models catch every bug with no false positives, against the verifier's 50%; even the small model catches 78–89%. The verifier only covers the bug classes it has a check for, while the critics read the question and the query as a whole. The hand-written bugs are planted one per query, which may make them easier to spot than mistakes in real generated SQL.
+- **Reviewing your own answer is different.** Reviewing their own tool-using answers, the models' self-critique caught 8 of 19 wrong answers against the verifier's 12, and its revisions broke two correct answers. The verifier made no false alarms on any of the 614 correct LLM answers.
+- **Verifier evidence helps the weaker critic.** Adding the verifier's check results lifts Laguna from 78% to 96% over all 83 cases (78% to 89% on v3); the larger models are already near the ceiling.
 - **Repair from evidence is safer than self-revision.** It fixed more and broke nothing. It is also cheap: the verifier runs in milliseconds and the model is only called when a check fails (0 to 0.16 calls per question on average).
 - **The strongest model leaves nothing to catch.** Step-5's tool-using agent answered all 57 questions correctly, so detection and repair can only be measured on the two smaller models (19 wrong answers in total, a small sample).
 - **Tools help the mid-size model, not the small one.** Laguna's tool-using agent is less accurate than its direct answers (79% vs 84%).
@@ -245,7 +255,9 @@ Caveats:
 - **Grader fixed after seeing these outputs.** The first grading marked an answer wrong if it showed extra helper columns (e.g. an order count next to revenue) or rounded a share to 4 decimals, which made the tool-using agent look worse than direct generation. `candidate_answers_question` now allows extra columns and compares numbers at the less precise value's precision (never coarser than 2 decimals). All 25 answers this changed were checked by hand and are correct.
 - **Verifier fixed after seeing these outputs.** Its first run on this LLM SQL had 13 false alarms on 614 correct answers (7 distinct queries), from six general gaps: a scalar subquery reading a filtered CTE, a CTE's GROUP BY applied to an outer query with no FROM, an as-of bound written as `HAVING MAX(col) <= date`, helper totals checked as rates, outer-join NULL rows counted as fan-out, and nested `LOWER(TRIM(col))`. All six are fixed with tests, the hand-written results did not change, and the 6 repair runs and 3 evidence critiques the old verdicts affected were re-run. The 0 false alarms above are therefore in-sample.
 - **Earlier runs.** Gemini Flash and a local Qwen2.5-Coder 7B ran the original 13 questions before revenue was defined in `schema.sql`; their re-graded results are in `results/gemini-flash/` and `results/qwen2.5-coder-7b/` and are not comparable with the NIM runs.
-- Costs are $0 (NIM free tier). Wall times include waiting for the 20 requests/minute limit.
+- **The verifier gets a written spec; the LLMs do not.** Each case's `verification_spec` (required filters, grouping, date range, averaging grain, and so on) is written by hand from the question. The LLM critics and self-critique see only the question. In real use someone, or a model, would have to write that spec, so the verifier's numbers assume a correct one.
+- **Evidence quality is not measured.** The proposal lists it as a metric, and each case has `evidence_expectations`, but no score compares a critic's or the verifier's explanation with them.
+- Costs are $0 (NIM free tier), so cost is compared by tokens per case in the comparison report, not dollars. Wall times include waiting for the 20 requests/minute limit.
 
 ## Next Steps
 
