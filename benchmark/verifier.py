@@ -16,6 +16,7 @@ human-readable evidence string. A query is flagged if any check fails.
 
 from __future__ import annotations
 
+import datetime
 import re
 from dataclasses import asdict, dataclass, field
 
@@ -310,11 +311,11 @@ def check_required_filters(scopes, spec, columns_by_table, connection=None) -> C
 
     satisfied, notes = set(), []
 
-    def visit(select, aliases, depth=0):
+    def visit(select, aliases, depth=0, found=satisfied):
         for condition in _row_restrictions(select):
             inner = _semi_join_select(condition)
             if inner is not None and depth < 3:
-                visit(inner, _alias_map(inner, schema_tables), depth + 1)
+                visit(inner, _alias_map(inner, schema_tables), depth + 1, found)
                 continue
             parsed = _literal_set(condition)
             if parsed is None:
@@ -323,7 +324,7 @@ def check_required_filters(scopes, spec, columns_by_table, connection=None) -> C
             allowed = allowed_values(col, literals, negated, transform, aliases)
             for r in required:
                 if col.name.lower() == r["column"].lower() and allowed == {r["value"]}:
-                    satisfied.add((r["column"].lower(), r["value"]))
+                    found.add((r["column"].lower(), r["value"]))
                     if negated or transform:
                         notes.append(f"{condition.sql()} leaves only '{r['value']}' in the data")
 
@@ -337,6 +338,25 @@ def check_required_filters(scopes, spec, columns_by_table, connection=None) -> C
             "Question restricts the population to " + ", ".join(missing)
             + " but no WHERE or join condition restricting the aggregated rows enforces it.",
         )
+    # A scalar subquery that aggregates inside the SELECT list (typically a denominator such as
+    # (SELECT COUNT(*) FROM orders)) defines its own population and needs the same filters.
+    for select, _ in scopes:
+        for target in select.expressions:
+            for sub in target.find_all(exp.Subquery):
+                inner = sub.this
+                if sub.find_ancestor(exp.Select) is not select or not isinstance(inner, exp.Select)                         or inner.find(exp.AggFunc) is None:
+                    continue
+                found: set = set()
+                for scope in _row_source_selects(inner):
+                    visit(scope, _alias_map(scope, schema_tables), 0, found)
+                lacking = [f"{r['column']} = '{r['value']}'" for r in required
+                           if (r["column"].lower(), r["value"]) not in found]
+                if lacking:
+                    return CheckResult(
+                        name, STATIC, "fail",
+                        f"The subquery {sub.sql()[:120]} aggregates over a population without "
+                        + ", ".join(lacking) + ", so a ratio built from it uses the wrong denominator.",
+                    )
     note = f" ({'; '.join(notes)})" if notes else ""
     return CheckResult(name, STATIC, "pass", "All question filters restrict the aggregated rows." + note)
 
@@ -414,6 +434,32 @@ def check_grouping(select, spec) -> CheckResult:
     return CheckResult(name, STATIC, "pass", f"Groups by {sorted(actual) or 'nothing'} as asked.")
 
 
+def _value_columns(node: exp.Expression) -> list[exp.Column]:
+    """Columns whose values are aggregated, skipping CASE conditions.
+
+    In SUM(CASE WHEN c.segment = 'Premium' THEN oi.quantity * oi.unit_price ELSE 0 END) the
+    summed values come from order_items; customers only decides which rows count.
+    """
+    if isinstance(node, exp.Case):
+        out = []
+        for branch in node.args.get("ifs") or []:
+            out += _value_columns(branch.args.get("true"))
+        if node.args.get("default") is not None:
+            out += _value_columns(node.args["default"])
+        return out
+    if isinstance(node, exp.If):
+        return _value_columns(node.args.get("true")) + (
+            _value_columns(node.args["false"]) if node.args.get("false") is not None else [])
+    if isinstance(node, exp.Column):
+        return [node]
+    if node is None:
+        return []
+    out = []
+    for child in node.iter_expressions():
+        out += _value_columns(child)
+    return out
+
+
 def check_fanout(connection, scopes, with_clause, meta, columns_by_table) -> CheckResult:
     """Aggregated measures must not be duplicated by joins (joined rows vs distinct source keys).
 
@@ -429,7 +475,7 @@ def check_fanout(connection, scopes, with_clause, meta, columns_by_table) -> Che
         for agg in select.find_all(exp.Sum, exp.Avg):
             if agg.find_ancestor(exp.Select) is not select:
                 continue  # belongs to a nested query, which is its own scope
-            for col in agg.find_all(exp.Column):
+            for col in _value_columns(agg.this):
                 table = _resolve(col, aliases, columns_by_table)
                 if table:
                     measure_tables.add(table)
@@ -525,6 +571,279 @@ def check_result_sanity(result: list[dict], spec) -> CheckResult:
     return CheckResult(name, EXECUTION, "pass", f"{len(result)} row(s), no NULLs.")
 
 
+# --------------------------------------------------------------------------- v2 checks
+# Written after the v2 cases were added and their baseline recorded (see README). Each check
+# encodes a general rule from the verification_spec (itself written from the question text),
+# not a pattern copied from a specific buggy query.
+
+
+def _date_literal(node: exp.Expression) -> str | None:
+    """'YYYY-MM-DD' for a string literal or DATE 'YYYY-MM-DD' / CAST(... AS DATE), else None."""
+    while isinstance(node, (exp.Cast, exp.TsOrDsToDate, exp.Paren)):
+        node = node.this
+    literal = _string_literal(node)
+    return literal if literal and re.fullmatch(r"\d{4}-\d{2}-\d{2}", literal) else None
+
+
+def check_null_comparison(select) -> CheckResult:
+    """`col = NULL` / `col <> NULL` is never true: the intended test is IS [NOT] NULL."""
+    name = "null_comparison"
+    bad = [node.sql() for node in select.find_all(exp.EQ, exp.NEQ)
+           if isinstance(node.this, exp.Null) or isinstance(node.expression, exp.Null)]
+    if bad:
+        return CheckResult(name, STATIC, "fail",
+                           f"{', '.join(bad)} compares with NULL using =/<>, which is never true; use IS [NOT] NULL.")
+    return CheckResult(name, STATIC, "pass", "No =/<> comparison with NULL.")
+
+
+def check_missing_values(scopes, spec) -> CheckResult:
+    """Columns whose missing values the question says to exclude must not be filled in or counted.
+
+    Fails if the column is replaced (COALESCE/IFNULL/NVL, CASE WHEN col IS NULL ...), or if a
+    plain COUNT(*) counts rows of a scope that reads the column without restricting it to
+    non-NULL values (COUNT(col), AVG(col) and SUM(col) skip NULLs by themselves).
+    """
+    name = "missing_values"
+    policies = [p for p in spec.get("missing_values") or [] if p.get("policy") == "exclude"]
+    if not policies:
+        return CheckResult(name, STATIC, "skip", "Question states no missing-value policy.")
+    problems = []
+    for policy in policies:
+        column = policy["column"].lower()
+        for select, _ in scopes:
+            for node in select.find_all(exp.Coalesce):
+                if any(c.name.lower() == column for c in node.find_all(exp.Column)):
+                    problems.append(f"{node.sql()} fills in missing {column} values")
+            for node in select.find_all(exp.If):
+                cond = node.this
+                if isinstance(cond, exp.Is) and isinstance(cond.expression, exp.Null) \
+                        and isinstance(cond.this, exp.Column) and cond.this.name.lower() == column:
+                    problems.append(f"CASE WHEN {cond.sql()} ... replaces missing {column} values")
+            reads_column = any(c.name.lower() == column for c in select.find_all(exp.Column))
+            if not reads_column:
+                continue
+            restricted = False
+            for condition in _row_restrictions(select):
+                if isinstance(condition, exp.Not) and isinstance(condition.this, exp.Is) \
+                        and isinstance(condition.this.this, exp.Column) \
+                        and condition.this.this.name.lower() == column:
+                    restricted = True  # col IS NOT NULL
+                parsed = _literal_set(condition)
+                if parsed and parsed[0].name.lower() == column and not parsed[2]:
+                    restricted = True  # col = 'x' / IN (...) implies non-NULL
+            for count in select.find_all(exp.Count):
+                if count.find_ancestor(exp.Select) is not select or not isinstance(count.this, exp.Star):
+                    continue
+                if isinstance(count.parent, exp.Filter):
+                    continue  # COUNT(*) FILTER (WHERE ...) counts only the rows its own condition keeps
+                if not restricted:
+                    problems.append(f"COUNT(*) counts rows whose {column} is missing")
+    problems = list(dict.fromkeys(problems))
+    if problems:
+        return CheckResult(name, STATIC, "fail", "Question excludes missing values, but " + "; ".join(problems) + ".")
+    return CheckResult(name, STATIC, "pass", "Missing values are excluded as the question asks.")
+
+
+def _unit_of(node: exp.Expression) -> str | None:
+    """'cents', 'dollars', 'mixed' or None (no money involved) for a value expression.
+
+    Column units come from naming: *_cents columns are cents; price/amount/cost/revenue columns
+    are dollars (schema.sql states dollars unless the name says otherwise).
+    """
+    if isinstance(node, exp.Column):
+        name = node.name.lower()
+        if name.endswith("_cents"):
+            return "cents"
+        if re.search(r"price|amount|cost|revenue|dollars", name):
+            return "dollars"
+        return None
+    if isinstance(node, exp.Subquery) and isinstance(node.this, exp.Select) and len(node.this.expressions) == 1:
+        target = node.this.expressions[0]
+        return _unit_of(target.this if isinstance(target, exp.Alias) else target)
+    if isinstance(node, (exp.Alias, exp.Paren, exp.Cast, exp.Sum, exp.Avg, exp.Max, exp.Min, exp.Round,
+                         exp.Filter)):
+        return _unit_of(node.this)
+    if isinstance(node, (exp.Add, exp.Sub)):
+        units = {_unit_of(node.this), _unit_of(node.expression)} - {None}
+        return "mixed" if len(units) > 1 or "mixed" in units else (units.pop() if units else None)
+    if isinstance(node, (exp.Mul, exp.Div)):
+        left, right = _unit_of(node.this), _unit_of(node.expression)
+        literal = node.expression if isinstance(node.expression, exp.Literal) else (
+            node.this if isinstance(node.this, exp.Literal) else None)
+        base = left or right
+        if base == "cents" and literal is not None and not literal.is_string:
+            value = float(literal.this)
+            if (isinstance(node, exp.Div) and value == 100) or (isinstance(node, exp.Mul) and value == 0.01):
+                return "dollars"
+        if isinstance(node, exp.Div) and left and right:
+            return None  # money / money is a ratio
+        return base
+    if isinstance(node, exp.Case):
+        units = {_unit_of(i.args.get("true")) for i in node.args.get("ifs") or []}
+        units.add(_unit_of(node.args.get("default")) if node.args.get("default") is not None else None)
+        units -= {None}
+        return "mixed" if len(units) > 1 else (units.pop() if units else None)
+    return None
+
+
+def check_units(select, spec) -> CheckResult:
+    """Money in the answer must be in the unit the question asks for, without mixing units."""
+    name = "units"
+    wanted = spec.get("output_unit")
+    if not wanted:
+        return CheckResult(name, STATIC, "skip", "Question states no output unit.")
+    problems, seen = [], 0
+    for target in select.expressions:
+        unit = _unit_of(target)
+        if unit is None:
+            continue
+        seen += 1
+        if unit == "mixed":
+            problems.append(f"{target.alias_or_name} adds cents and dollars together")
+        elif unit != wanted:
+            problems.append(f"{target.alias_or_name} is in {unit}, but the question asks for {wanted}")
+    if problems:
+        return CheckResult(name, STATIC, "fail", "; ".join(problems) + ".")
+    if not seen:
+        return CheckResult(name, STATIC, "skip", "No output column with a known money unit.")
+    return CheckResult(name, STATIC, "pass", f"Money outputs are in {wanted}.")
+
+
+def check_as_of(select, spec) -> CheckResult:
+    """Time-varying columns must be read as of the question's date, not their current value.
+
+    A column listed in spec["as_of"]["columns"] that the query reads must be compared with the
+    as-of date somewhere (e.g. delivered_date <= DATE '2026-01-15'); using it only through
+    IS NULL / IS NOT NULL reads today's state, which leaks later information.
+    """
+    name = "as_of"
+    as_of = spec.get("as_of")
+    if not as_of:
+        return CheckResult(name, STATIC, "skip", "Question states no as-of date.")
+    day = datetime.date.fromisoformat(as_of["date"])
+    allowed = {day.isoformat(), (day + datetime.timedelta(days=1)).isoformat()}
+    problems = []
+    for column in as_of["columns"]:
+        refs = [c for c in select.find_all(exp.Column) if c.name.lower() == column.lower()]
+        if not refs:
+            continue
+        bounded = False
+        for comparison in select.find_all(exp.LT, exp.LTE, exp.GT, exp.GTE, exp.EQ, exp.Between):
+            sides = [comparison.this] + ([comparison.args["low"], comparison.args["high"]]
+                                         if isinstance(comparison, exp.Between) else [comparison.expression])
+            if any(isinstance(s, exp.Column) and s.name.lower() == column.lower() for s in sides) \
+                    and any(_date_literal(s) in allowed for s in sides):
+                bounded = True
+        if not bounded:
+            problems.append(f"{column} is used without comparing it to the as-of date {as_of['date']}, "
+                            "so the answer uses information recorded after that date")
+    if problems:
+        return CheckResult(name, STATIC, "fail", "; ".join(problems) + ".")
+    return CheckResult(name, STATIC, "pass", f"Time-varying columns are read as of {as_of['date']}.")
+
+
+def check_date_range(connection, scopes, spec, columns_by_table) -> CheckResult:
+    """The query's conditions on the question's date column must keep exactly the question's dates.
+
+    Runs the query's own date conditions against the column's stored values and compares the
+    dates they keep with the inclusive range stated in the question.
+    """
+    name = "date_range"
+    spec_range = spec.get("date_range")
+    if not spec_range:
+        return CheckResult(name, EXECUTION, "skip", "Question states no date range.")
+    column = spec_range["column"].lower()
+    conditions, table = [], None
+    for select, aliases in scopes:
+        for condition in _row_restrictions(select):
+            cols = [c for c in condition.find_all(exp.Column)]
+            if cols and all(c.name.lower() == column for c in cols) \
+                    and isinstance(condition, (exp.LT, exp.LTE, exp.GT, exp.GTE, exp.EQ, exp.Between)):
+                table = table or _resolve(cols[0], aliases, columns_by_table)
+                bare = condition.copy()
+                for c in bare.find_all(exp.Column):
+                    c.set("table", None)
+                conditions.append(bare.sql(dialect="duckdb"))
+    if table is None:
+        owners = [t for t, cols in columns_by_table.items() if column in cols]
+        table = owners[0] if len(owners) == 1 else None
+    if table is None:
+        return CheckResult(name, EXECUTION, "skip", f"Could not find the table of {column}.")
+    wanted = [f"{column} >= DATE '{spec_range['start']}'"] if spec_range.get("start") else []
+    wanted += [f"{column} <= DATE '{spec_range['end']}'"] if spec_range.get("end") else []
+    if not conditions:
+        return CheckResult(name, EXECUTION, "fail",
+                           f"Question limits {column} to a date range but the query has no condition on {column}.")
+
+    def kept(where: list[str]) -> set[str]:
+        rows = connection.execute(f"SELECT DISTINCT {column} FROM {table} WHERE {' AND '.join(where)}").fetchall()
+        return {str(r[0]) for r in rows}
+
+    try:
+        got, expected = kept(conditions), kept(wanted)
+    except duckdb.Error as error:
+        return CheckResult(name, EXECUTION, "skip", f"Date probe failed: {str(error).splitlines()[0]}")
+    if got != expected:
+        return CheckResult(name, EXECUTION, "fail",
+                           f"The query's conditions ({' AND '.join(conditions)}) keep {table}.{column} values "
+                           f"{sorted(got)}, but the question's inclusive range keeps {sorted(expected)}.")
+    return CheckResult(name, EXECUTION, "pass",
+                       f"Date conditions keep the same {column} values as the question's range ({len(got)} dates).")
+
+
+def check_average_grain(connection, scopes, with_clause, spec) -> CheckResult:
+    """An average 'per <entity>' must average over one row per entity.
+
+    For each AVG, and each division by COUNT(*), in a row-defining scope, a probe counts the
+    scope's rows and its distinct entity keys. More rows than keys means the average is taken
+    over a finer grain (e.g. order lines instead of orders).
+    """
+    name = "average_grain"
+    grain = spec.get("average_over")
+    if not grain:
+        return CheckResult(name, EXECUTION, "skip", "Question states no averaging grain.")
+    key = grain["key"]
+    problems, evidence = [], []
+    for select, _ in scopes:
+        averaged = [a for a in select.find_all(exp.Avg) if a.find_ancestor(exp.Select) is select]
+        averaged += [d for d in select.find_all(exp.Div) if d.find_ancestor(exp.Select) is select
+                     and isinstance(d.expression, exp.Count) and isinstance(d.expression.this, exp.Star)]
+        if not averaged:
+            continue
+        sources = []
+        from_clause = _from_clause(select)
+        if from_clause is not None:
+            sources.append(from_clause.this)
+        sources += [j.this for j in select.args.get("joins") or []]
+        qualifiers = [s.alias_or_name for s in sources if s.alias_or_name]
+        row = None
+        for qualifier in qualifiers:
+            probe = select.copy()
+            probe.set("expressions", [sqlglot.parse_one("COUNT(*) AS n_rows"),
+                                      sqlglot.parse_one(f"COUNT(DISTINCT {qualifier}.{key}) AS n_keys")])
+            for arg in ("group", "order", "limit", "having", "qualify", "with_", "with"):
+                probe.set(arg, None)
+            if with_clause is not None:
+                probe.set("with_", with_clause.copy())
+            try:
+                row = run_query(connection, probe.sql(dialect="duckdb"))[0]
+                break
+            except duckdb.Error:
+                continue
+        if row is None:
+            continue
+        if row["n_rows"] > row["n_keys"]:
+            problems.append(f"the average is taken over {row['n_rows']} rows for {row['n_keys']} distinct {key} "
+                            f"values, so it is per row, not per {key}")
+        else:
+            evidence.append(f"{row['n_rows']} rows = {row['n_keys']} distinct {key}")
+    if problems:
+        return CheckResult(name, EXECUTION, "fail", "; ".join(problems) + ".")
+    if evidence:
+        return CheckResult(name, EXECUTION, "pass", "Averages are per " + key + " (" + "; ".join(evidence) + ").")
+    return CheckResult(name, EXECUTION, "pass", "No row-level average (AVG or division by COUNT(*)).")
+
+
 # --------------------------------------------------------------------------- entry point
 
 
@@ -567,9 +886,15 @@ def verify(connection: duckdb.DuckDBPyConnection, sql: str, spec: dict | None = 
             checks.append(check_required_filters(scopes, spec, columns_by_table,
                                                  connection if EXECUTION in kinds else None))
             checks.append(check_grouping(select, spec))
+            checks.append(check_null_comparison(select))
+            checks.append(check_missing_values(scopes, spec))
+            checks.append(check_units(select, spec))
+            checks.append(check_as_of(select, spec))
         if EXECUTION in kinds:
             checks.append(check_fanout(connection, scopes, with_clause, meta, columns_by_table))
             checks.append(check_filter_domain(connection, scopes, columns_by_table))
+            checks.append(check_date_range(connection, scopes, spec, columns_by_table))
+            checks.append(check_average_grain(connection, scopes, with_clause, spec))
     if EXECUTION in kinds:
         checks.append(check_result_sanity(result, spec))
 
