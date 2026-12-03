@@ -88,6 +88,126 @@ def _alias_map(select: exp.Select, schema_tables: set[str]) -> dict[str, str]:
     return mapping
 
 
+def _union_branches(node: exp.Expression | None) -> list[exp.Select]:
+    """The SELECTs whose rows a query returns: itself, or every branch of a UNION [ALL]."""
+    if isinstance(node, exp.Subquery):
+        return _union_branches(node.this)
+    if isinstance(node, exp.Select):
+        return [node]
+    if isinstance(node, exp.Union):
+        return _union_branches(node.this) + _union_branches(node.expression)
+    return []
+
+
+def _enclosing_union(node: exp.Expression) -> exp.Union | None:
+    """The outermost UNION that `node` is (inside) a branch of, or None. A CTE attached to a
+    UNION's WITH clause is not a branch of it."""
+    found = None
+    while node.parent is not None:
+        parent = node.parent
+        if isinstance(parent, exp.Union) and node.arg_key in ("this", "expression"):
+            found = parent
+        node = parent
+    return found
+
+
+def _sources(select: exp.Select) -> list[exp.Expression]:
+    """The FROM source and every JOIN source of a SELECT, in order."""
+    from_clause = _from_clause(select)
+    sources = [from_clause.this] if from_clause is not None else []
+    return sources + [j.this for j in select.args.get("joins") or []]
+
+
+def _derived_sources(select: exp.Select) -> dict[str, exp.Expression]:
+    """alias (and bare name) -> defining query, for the CTE references and subqueries this
+    SELECT reads from. CTEs are looked up in every enclosing WITH clause, nearest first."""
+    ctes: dict[str, exp.Expression] = {}
+    node = select
+    while node is not None:
+        with_ = node.args.get("with_") or node.args.get("with")
+        if with_ is not None:
+            for cte in with_.expressions:
+                ctes.setdefault(cte.alias_or_name.lower(), cte.this)
+        node = node.parent
+    derived: dict[str, exp.Expression] = {}
+    for source in _sources(select):
+        if isinstance(source, exp.Table) and not source.db and source.name.lower() in ctes:
+            derived[source.name.lower()] = ctes[source.name.lower()]
+            derived[source.alias_or_name.lower()] = ctes[source.name.lower()]
+        elif isinstance(source, exp.Subquery) and source.alias:
+            derived[source.alias.lower()] = source.this
+    return derived
+
+
+def _output_column(query: exp.Expression, column: str):
+    """(branch, expression) for the output column `column` of each branch of a derived query.
+
+    A `*` projection yields a bare Column of that name, resolved against the branch's sources.
+    """
+    for branch in _union_branches(query):
+        for projection in branch.expressions:
+            if isinstance(projection, exp.Star):
+                yield branch, exp.column(column)
+                break
+            if projection.alias_or_name.lower() == column:
+                yield branch, projection.unalias()
+                break
+
+
+def _column_origin(alias: str | None, column: str, select: exp.Select, schema_tables: set[str],
+                   columns_by_table: dict, depth: int = 0) -> tuple[str, str] | None:
+    """(base table, base column) that column `alias.column` of this SELECT comes from,
+    following CTEs and subqueries through renames. None when it is computed, ambiguous, or
+    differs between UNION branches."""
+    if depth > 5:
+        return None
+    aliases = _alias_map(select, schema_tables)
+    derived = _derived_sources(select)
+    if alias is not None:
+        if alias in aliases and alias not in derived:
+            return aliases[alias], column
+        if alias not in derived:
+            return None
+        candidates = [derived[alias]]
+    else:
+        owners = {t for t in set(aliases.values()) if column in columns_by_table.get(t, ())}
+        if owners:  # an unqualified column in two sources would not execute, so one owner wins
+            return (owners.pop(), column) if len(owners) == 1 else None
+        candidates = list({id(q): q for q in derived.values()}.values())
+    origins = set()
+    for query in candidates:
+        for branch, target in _output_column(query, column):
+            if not isinstance(target, exp.Column):
+                return None
+            origins.add(_column_origin(target.table.lower() or None, target.name.lower(), branch,
+                                       schema_tables, columns_by_table, depth + 1))
+    return origins.pop() if len(origins) == 1 else None
+
+
+def _unique_on(query: exp.Expression, columns: set[str]) -> bool:
+    """True if a derived query returns at most one row per value of `columns`: every branch is
+    grouped by (or SELECT DISTINCT over) a subset of them, and it is not a multi-branch UNION."""
+    branches = _union_branches(query)
+    if len(branches) != 1:
+        return False
+    branch = branches[0]
+    names = [p.alias_or_name.lower() for p in branch.expressions]
+    group = branch.args.get("group")
+    if group is not None and group.expressions:
+        keys = set()
+        for item in group.expressions:
+            if isinstance(item, exp.Column):
+                keys.add(item.name.lower())
+            elif isinstance(item, exp.Literal) and item.is_int and 0 < int(item.this) <= len(names):
+                keys.add(names[int(item.this) - 1])
+            else:
+                return False
+        return keys <= columns
+    if branch.args.get("distinct") is not None:
+        return set(names) <= columns
+    return False
+
+
 def _resolve(column: exp.Column, aliases: dict[str, str], columns_by_table: dict) -> str | None:
     """Resolve a column reference to its base table, or None if unknown/ambiguous."""
     if column.table:
@@ -163,38 +283,63 @@ def check_join_keys(scopes, meta, columns_by_table) -> CheckResult:
 
 
 def _join_key_problems(select, aliases, fk_pairs, columns_by_table) -> tuple[list[str], int]:
+    """A join key is accepted if it follows a declared FK/PK pair, or if one side is a CTE or
+    subquery that is unique on the join columns (grouped by them or SELECT DISTINCT), which
+    plays the role of the primary-key side. CTE and subquery columns are traced back to the
+    base table they come from; a key that cannot be traced is not judged."""
     joins = select.args.get("joins") or []
+    schema_tables = set(columns_by_table)
+    derived = _derived_sources(select)
     problems, checked = [], 0
-    seen_tables = [aliases.get(_from_clause(select).this.name.lower())] if _from_clause(select) else []
+
+    def origin(alias, col):
+        return _column_origin(alias, col, select, schema_tables, columns_by_table)
+
+    def unique(alias, cols):
+        return alias in derived and _unique_on(derived[alias], cols)
+
+    from_clause = _from_clause(select)
+    seen = [from_clause.this.alias_or_name.lower()] if from_clause is not None else []
     for join in joins:
-        right = join.this
-        right_table = aliases.get(right.alias_or_name.lower()) if isinstance(right, exp.Table) else None
+        right = join.this.alias_or_name.lower()
         if join.args.get("using"):
-            for ident in join.args["using"]:
-                col = ident.name.lower()
-                ok = any(
-                    ((left, col), (right_table, col)) in fk_pairs for left in seen_tables if left
-                )
+            cols = {ident.name.lower() for ident in join.args["using"]}
+            for col in sorted(cols):
+                if unique(right, cols) or any(unique(left, cols) for left in seen):
+                    checked += 1
+                    continue
+                right_key = origin(right, col)
+                left_keys = [k for k in (origin(left, col) for left in seen) if k]
+                if right_key is None or not left_keys:
+                    continue
                 checked += 1
-                if not ok:
-                    problems.append(f"USING ({col}) joining {right_table} is not a declared FK/PK relationship")
+                if not any((left, right_key) in fk_pairs for left in left_keys):
+                    problems.append(f"USING ({col}) joining {right_key[0]}.{right_key[1]} is not a "
+                                    "declared FK/PK relationship")
         on = join.args.get("on")
         if on is not None:
-            for eq in on.find_all(exp.EQ):
-                if not (isinstance(eq.this, exp.Column) and isinstance(eq.expression, exp.Column)):
+            pairs = [eq for eq in on.find_all(exp.EQ)
+                     if isinstance(eq.this, exp.Column) and isinstance(eq.expression, exp.Column)]
+            on_cols: dict[str, set[str]] = {}
+            for eq in pairs:
+                for col in (eq.this, eq.expression):
+                    if col.table:
+                        on_cols.setdefault(col.table.lower(), set()).add(col.name.lower())
+            for eq in pairs:
+                la, ra = eq.this.table.lower() or None, eq.expression.table.lower() or None
+                if any(a is not None and unique(a, on_cols.get(a, set())) for a in (la, ra)):
+                    checked += 1
                     continue
-                lt = _resolve(eq.this, aliases, columns_by_table)
-                rt = _resolve(eq.expression, aliases, columns_by_table)
+                lt = origin(la, eq.this.name.lower())
+                rt = origin(ra, eq.expression.name.lower())
                 if lt is None or rt is None:
                     continue
                 checked += 1
-                pair = ((lt, eq.this.name.lower()), (rt, eq.expression.name.lower()))
-                if pair not in fk_pairs:
+                if (lt, rt) not in fk_pairs:
                     problems.append(
-                        f"{lt}.{pair[0][1]} = {rt}.{pair[1][1]} is not a declared FK/PK relationship"
+                        f"{lt[0]}.{lt[1]} = {rt[0]}.{rt[1]} is not a declared FK/PK relationship"
                     )
-        if right_table:
-            seen_tables.append(right_table)
+        seen.append(right)
     return problems, checked
 
 
@@ -328,9 +473,24 @@ def check_required_filters(scopes, spec, columns_by_table, connection=None) -> C
                     if negated or transform:
                         notes.append(f"{condition.sql()} leaves only '{r['value']}' in the data")
 
+    # A UNION's rows come from every branch, so a filter inside a branch counts only if every
+    # branch of that UNION enforces it. Scopes nested in a branch are judged with the branch.
+    unions = {}
     for select, aliases in scopes:
-        visit(select, aliases)
-    missing = [f"{r['column']} = '{r['value']}'" for r in required
+        inside = _enclosing_union(select)
+        if inside is None:
+            visit(select, aliases)
+        else:
+            unions[id(inside)] = inside
+    for union in unions.values():
+        per_branch = []
+        for branch in _union_branches(union):
+            found: set = set()
+            for scope in _row_source_selects(branch):
+                visit(scope, _alias_map(scope, schema_tables), 0, found)
+            per_branch.append(found)
+        satisfied.update(set.intersection(*per_branch) if per_branch else set())
+    missing =[f"{r['column']} = '{r['value']}'" for r in required
                if (r["column"].lower(), r["value"]) not in satisfied]
     if missing:
         return CheckResult(
@@ -364,24 +524,25 @@ def check_required_filters(scopes, spec, columns_by_table, connection=None) -> C
 def _row_source_selects(select: exp.Select) -> list[exp.Select]:
     """The outer SELECT plus SELECTs that define its rows (CTEs and FROM/JOIN subqueries).
 
+    Each branch of a UNION [ALL] (top level, in a CTE or in a subquery) is a scope of its own.
     Subqueries used only as predicates (EXISTS / IN) or inside CASE are excluded: a filter
     there does not restrict the population being aggregated.
     """
-    scopes, stack = [], [select]
+    scopes, stack = [], _union_branches(select)
+    if isinstance(select, exp.Union):  # a top-level UNION carries the query's WITH clause
+        with_ = select.args.get("with_") or select.args.get("with")
+        for cte in with_.expressions if with_ is not None else []:
+            stack.extend(_union_branches(cte.this))
     while stack:
         current = stack.pop()
         scopes.append(current)
         with_ = current.args.get("with_") or current.args.get("with")
         if with_ is not None:
-            stack.extend(cte.this for cte in with_.expressions if isinstance(cte.this, exp.Select))
-        sources = []
-        from_clause = _from_clause(current)
-        if from_clause is not None:
-            sources.append(from_clause.this)
-        sources.extend(j.this for j in current.args.get("joins") or [])
-        for source in sources:
-            if isinstance(source, exp.Subquery) and isinstance(source.this, exp.Select):
-                stack.append(source.this)
+            for cte in with_.expressions:
+                stack.extend(_union_branches(cte.this))
+        for source in _sources(current):
+            if isinstance(source, exp.Subquery):
+                stack.extend(_union_branches(source.this))
     return scopes
 
 
@@ -878,8 +1039,9 @@ def verify(connection: duckdb.DuckDBPyConnection, sql: str, spec: dict | None = 
         aliases = _alias_map(select, schema_tables)
         # Every SELECT that defines rows (outer query, CTEs, FROM/JOIN subqueries), each with
         # its own alias map: LLM-written SQL often puts the joins inside a CTE.
-        scopes = [(scope, _alias_map(scope, schema_tables)) for scope in _row_source_selects(select)]
-        with_clause = select.args.get("with_") or select.args.get("with")
+        root = tree if isinstance(tree, exp.Union) else select
+        scopes = [(scope, _alias_map(scope, schema_tables)) for scope in _row_source_selects(root)]
+        with_clause = root.args.get("with_") or root.args.get("with")
         if STATIC in kinds:
             checks.append(check_join_keys(scopes, meta, columns_by_table))
             # The domain lookup for `<>` / NOT IN reads data, so only the full verifier gets it.

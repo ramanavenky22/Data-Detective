@@ -300,7 +300,7 @@ def main() -> int:
         lines.append(f"| {m['method']} | " + " | ".join(pct(m["detection_by_error_type"].get(t)) for t in error_types) + " |")
     splits = sorted({k for m in metrics for k in m["by_split"]})
     if len(splits) > 1:
-        lines += ["", "By split (v1 = original cases the verifier was developed on; v2 = cases added later):", "",
+        lines += ["", "By split (v1 = original cases the verifier was developed on; v2 = cases added later, with checks written after seeing them; v3 = held-out cases written by a teammate without seeing the newer checks):", "",
                   "| Method | " + " | ".join(f"{s} detection | {s} FPR | {s} TP/FN/FP/TN" for s in splits) + " |",
                   "|---|" + "---:|---:|---|" * len(splits)]
         for m in metrics:
