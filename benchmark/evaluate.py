@@ -135,42 +135,96 @@ def score(rows: list[dict], method: str) -> dict:
     }
 
 
-def write_chart(metrics: list[dict], path: Path) -> None:
+REFERENCE_METHODS = {"execution_success", "ground_truth_oracle"}
+
+
+def _chart_rows(metrics: list[dict], baseline: dict | None):
+    """(label, is_reference, {series: (rate, hits, total)} for detection and FPR) per row.
+
+    With a held-out split (v3) present, each method gets an in-sample bar (v1 + v2) and a
+    held-out bar; otherwise one bar over all cases. `baseline` adds the v3 first-run row.
+    """
+    held_out = any("v3" in m["by_split"] for m in metrics) and any(
+        s != "v3" for m in metrics for s in m["by_split"])
+    series = ["v1 + v2 (checks built on these)", "v3 (held out)"] if held_out else ["All cases"]
+
+    def counts(parts):
+        tp = sum(p["tp_fn_fp_tn"][0] for p in parts); fn = sum(p["tp_fn_fp_tn"][1] for p in parts)
+        fp = sum(p["tp_fn_fp_tn"][2] for p in parts); tn = sum(p["tp_fn_fp_tn"][3] for p in parts)
+        return (tp, tp + fn), (fp, fp + tn)
+
+    rows = []
+    for m in metrics:
+        det, fpr = {}, {}
+        if held_out:
+            groups = {series[0]: [v for k, v in m["by_split"].items() if k != "v3"],
+                      series[1]: [m["by_split"]["v3"]] if "v3" in m["by_split"] else []}
+        else:
+            groups = {series[0]: list(m["by_split"].values())}
+        for name, parts in groups.items():
+            if parts:
+                det[name], fpr[name] = counts(parts)
+        rows.append((m["method"], m["method"] in REFERENCE_METHODS, det, fpr))
+        if baseline and m["method"] == "full_verifier" and held_out and "full_verifier" in baseline:
+            det_b, fpr_b = counts([baseline["full_verifier"]])
+            rows.append(("full_verifier, v3 first run", False, {series[1]: det_b}, {series[1]: fpr_b}))
+    return series, rows
+
+
+def write_chart(metrics: list[dict], path: Path, title: str, baseline: dict | None = None) -> None:
+    """Two panels sharing the method rows: bugs caught, and correct queries wrongly flagged.
+
+    Every bar is labelled with its count (e.g. 0/10), and a zero is drawn as a short tick in
+    the series colour, so a 0% rate is visibly a measured zero, not a missing bar.
+    """
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
-    blue, orange = "#2a78d6", "#eb6834"  # categorical slots 1-2 (validated default palette)
+    colors = ["#2a78d6", "#eb6834"]  # categorical slots 1-2 (validated default palette)
     ink, muted, grid, surface = "#1f1f1e", "#6b6a64", "#e4e3de", "#fcfcfb"
-    names = [m["method"] for m in metrics]
-    det = [(m["detection_rate"] or 0) * 100 for m in metrics]
-    fpr = [(m["false_positive_rate"] or 0) * 100 for m in metrics]
-
-    fig, ax = plt.subplots(figsize=(8, 0.75 * len(names) + 1.6), facecolor=surface)
-    ax.set_facecolor(surface)
-    height = 0.36
-    ys = list(range(len(names)))[::-1]
-    for offset, values, color, label in ((-height / 2, det, blue, "Error-detection rate"),
-                                         (height / 2, fpr, orange, "False-positive rate")):
-        bars = ax.barh([y - offset for y in ys], values, height=height - 0.04, color=color, label=label)
-        for bar, value in zip(bars, values):
-            ax.text(bar.get_width() + 1.2, bar.get_y() + bar.get_height() / 2, f"{value:.0f}%",
-                    va="center", fontsize=9, color=ink)
-    ax.set_yticks(ys, names, color=ink, fontsize=10)
-    ax.set_xlim(0, 110)
-    ax.set_xticks([0, 25, 50, 75, 100], ["0%", "25%", "50%", "75%", "100%"], color=muted, fontsize=9)
-    ax.grid(axis="x", color=grid, linewidth=0.8)
-    ax.set_axisbelow(True)
-    for side in ("top", "right", "left"):
-        ax.spines[side].set_visible(False)
-    ax.spines["bottom"].set_color(grid)
-    ax.tick_params(length=0)
-    n_pos = metrics[0]["tp"] + metrics[0]["fn"]
-    n_neg = metrics[0]["fp"] + metrics[0]["tn"]
-    ax.set_title(f"Detection vs. false positives by method ({n_pos} buggy, {n_neg} correct cases)",
-                 loc="left", color=ink, fontsize=11)
-    ax.legend(loc="lower right", frameon=False, fontsize=9, labelcolor=ink)
-    fig.tight_layout()
+    series, rows = _chart_rows(metrics, baseline)
+    n = len(series)
+    height = 0.8 / n
+    fig, axes = plt.subplots(1, 2, figsize=(11, 0.62 * len(rows) * max(n, 1.4) + 1.9), sharey=True,
+                             facecolor=surface)
+    ys = list(range(len(rows)))[::-1]
+    panels = (("Bugs caught (detection rate)", 2), ("Correct queries wrongly flagged (false-positive rate)", 3))
+    for ax, (panel_title, index) in zip(axes, panels):
+        ax.set_facecolor(surface)
+        for y, row in zip(ys, rows):
+            present = [name for name in series if row[index].get(name) is not None]
+            for slot, name in enumerate(present):
+                k = series.index(name)
+                hits, total = row[index][name]
+                rate = 100 * hits / total if total else 0
+                yy = y - (slot - (len(present) - 1) / 2) * height
+                if rate > 0:
+                    ax.barh(yy, rate, height=height - 0.05, color=colors[k])
+                else:
+                    ax.plot([0, 0], [yy - (height - 0.05) / 2, yy + (height - 0.05) / 2], color=colors[k],
+                            linewidth=3, solid_capstyle="butt")
+                ax.text(rate + 1.5, yy, f"{rate:.0f}% ({hits}/{total})", va="center", fontsize=8.5, color=ink)
+        ax.set_xlim(0, 125)
+        ax.set_xticks([0, 25, 50, 75, 100], ["0%", "25%", "50%", "75%", "100%"], color=muted, fontsize=9)
+        ax.grid(axis="x", color=grid, linewidth=0.8)
+        ax.set_axisbelow(True)
+        for side in ("top", "right", "left"):
+            ax.spines[side].set_visible(False)
+        ax.spines["bottom"].set_color(grid)
+        ax.tick_params(length=0)
+        ax.set_title(panel_title, loc="left", color=ink, fontsize=10)
+    labels = [f"{label}\n(reference)" if ref else label for label, ref, _, _ in rows]
+    axes[0].set_yticks(ys, labels, fontsize=9.5)
+    for tick, (_, ref, _, _) in zip(axes[0].get_yticklabels(), rows):
+        tick.set_color(muted if ref else ink)
+    if n > 1:
+        handles = [plt.Rectangle((0, 0), 1, 1, color=c) for c in colors[:n]]
+        fig.legend(handles, series, loc="lower left", ncol=n, frameon=False, fontsize=9, labelcolor=ink,
+                   bbox_to_anchor=(0.01, 0.0))
+    fig.suptitle(title, x=0.01, ha="left", color=ink, fontsize=11)
+    top = 1 - 0.5 / fig.get_figheight() * (title.count("\n") + 1)
+    fig.tight_layout(rect=(0, 0.035 if n > 1 else 0, 1, top))
     fig.savefig(path, dpi=150, facecolor=surface)
     plt.close(fig)
 
@@ -316,7 +370,17 @@ def main() -> int:
 
     if not args.no_chart:
         try:
-            write_chart(metrics, args.out / "detection_vs_fpr.png")
+            if args.candidates is None and args.predictions is None:
+                baseline_path = BENCHMARK_DIR / "results" / "baseline_v3_first_run.json"
+                baseline = json.loads(baseline_path.read_text(encoding="utf-8"))["v3"] if baseline_path.exists() else None
+                title = ("Deterministic verifier on the hand-written cases. Zero false positives on v1-v3 are after "
+                         "fixes made on these cases;\n"
+                         "the 'first run' row is the held-out v3 split before any fix.")
+            else:
+                baseline = None
+                source = args.candidates or args.predictions
+                title = f"Methods judged on {source.parent.name}/{source.stem}"
+            write_chart(metrics, args.out / "detection_vs_fpr.png", title, baseline)
         except ImportError:
             print("matplotlib not installed; skipping chart (pip install matplotlib).", file=sys.stderr)
     print(f"\nWrote results to {args.out}")

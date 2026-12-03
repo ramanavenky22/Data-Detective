@@ -34,6 +34,8 @@ OUT_DIR = BENCHMARK_DIR / "results" / "comparison"
 SQL_SOURCES = {"direct": "Direct (no tools)", "tool_using": "Tool-using agent",
                "self_critique_revised": "Self-critique revision", "verify_repair": "Verify, then repair"}
 CRITIC_MODES = ("critique_given", "critique_given_plain", "critique_given_tools", "critique_given_evidence")
+DISPLAY_NAMES = {"nim-step-5": "Step-5", "nim-nemotron-lightning-30b": "Nemotron 30B (open weights)",
+                 "nim-laguna-xs": "Laguna XS"}
 COLORS = ("#257de0", "#f47230", "#00b894")  # categorical slots 1-3, validated (contrast WARN -> value labels)
 
 
@@ -200,13 +202,16 @@ def write_chart(reports: list[dict], path: Path) -> None:
         ys = [len(sources) - 1 - k + band / 2 - height * (i + 0.5) for k in range(len(sources))]
         raw = [report["answer_accuracy"][s]["accuracy"] for s in sources]
         values = [(v or 0) * 100 for v in raw]
-        bars = ax.barh(ys, values, height=height - 0.04, color=color, label=report["model"])
-        for bar, value, original in zip(bars, values, raw):
-            label = "n/a" if original is None else f"{value:.0f}%"  # missing data is not 0%
+        bars = ax.barh(ys, values, height=height - 0.04, color=color,
+                       label=DISPLAY_NAMES.get(report["model"], report["model"]))
+        cells = [report["answer_accuracy"][s] for s in sources]
+        for bar, value, original, cell in zip(bars, values, raw, cells):
+            # missing data is not 0%
+            label = "n/a" if original is None else f"{value:.0f}% ({cell.get('correct', '?')}/{cell['n']})"
             ax.text(bar.get_width() + 1, bar.get_y() + bar.get_height() / 2, label,
                     va="center", fontsize=8.5, color=muted if original is None else ink)
     ax.set_yticks(range(len(sources))[::-1], [SQL_SOURCES[s] for s in sources], color=ink, fontsize=10)
-    ax.set_xlim(0, 110)
+    ax.set_xlim(0, 118)
     ax.set_xticks([0, 25, 50, 75, 100], ["0%", "25%", "50%", "75%", "100%"], color=muted, fontsize=9)
     ax.grid(axis="x", color=grid, linewidth=0.8)
     ax.set_axisbelow(True)
@@ -216,7 +221,8 @@ def write_chart(reports: list[dict], path: Path) -> None:
     ax.tick_params(length=0)
     n = reports[0]["answer_accuracy"]["tool_using"]["n"]
     ax.set_title(f"Answer accuracy by SQL source and model ({n} questions)", loc="left", color=ink, fontsize=11)
-    ax.legend(loc="lower right", frameon=False, fontsize=9, labelcolor=ink)
+    ax.legend(loc="upper center", bbox_to_anchor=(0.45, -0.06), ncol=len(reports), frameon=False, fontsize=9,
+              labelcolor=ink)
     fig.tight_layout()
     fig.savefig(path, dpi=150, facecolor=surface)
     plt.close(fig)

@@ -121,7 +121,8 @@ It writes to `results/`:
 - `per_case_results.csv`: one row per case and method, with failed checks and evidence.
 - `verdicts.json`: every check result.
 - `metrics.json` and `metrics.md`: the metrics below.
-- `detection_vs_fpr.png`: the chart.
+- `detection_vs_fpr.png`: detection and false-positive rates per method, split into v1 + v2 and v3 when both are present, with counts on every bar.
+- `baseline_v3_first_run.json`: the v3 scores before any fix made after seeing those cases (a fixed snapshot, not regenerated).
 
 Metrics: detection rate, false-positive rate, precision, accuracy, accepted-answer accuracy (how often the answers a method lets through are correct), detection by error type, and mean latency.
 
@@ -161,7 +162,9 @@ The v3 cases were written without seeing the checks added for v2, so they are th
 | v3 (held out), after the CTE/UNION fixes | 28% | 0% | 5/13/0/10 |
 | v3, after completing the specs (see below) | 50% | 0% | 9/9/0/10 |
 
-The full table, including the static-only and execution-only ablations by split, is in [results/metrics.md](results/metrics.md).
+The full table, including the static-only and execution-only ablations by split, is in [results/metrics.md](results/metrics.md). The chart shows every method on the in-sample splits (v1 + v2) and the held-out split (v3), plus the verifier's v3 first run from [results/baseline_v3_first_run.json](results/baseline_v3_first_run.json). Its zero false-positive rates on v1–v3 are after the fixes; the first-run row is the only one measured before any fix.
+
+![Detection vs false positives, in-sample and held-out](results/detection_vs_fpr.png)
 
 - **False positives, fixed.** Three correct v3 rewrites were flagged: a join to a filtered CTE (123) and a join from a pre-aggregated CTE (127) failed `join_keys`, because a CTE was treated as an unknown table; a `UNION ALL` of two filtered branches (124) failed `required_filters`, because `UNION` branches were not scopes. Both are general gaps in scope handling rather than case-specific rules, and are covered by `tests/test_cte_union_joins.py`. The fix still counts as made after seeing these cases.
 - **Specs completed after the first run.** Four misses needed facts the question states but the v3 specs did not record. They were added from the question text, to the bug case and to its correct rewrite alike: an inclusive date range (037, 122), the averaging entity (041 and 126 per customer, 046 per order), and a two-value channel list (039, 121, 124). The last needed `required_filters` to accept a value set (`"values": [...]`), which also made it count an `OR` on one column as a set and combine the values of `UNION` branches. `average_grain` also learned to judge an average over a grouped CTE that does not carry the entity key (041) by the CTE's `GROUP BY`. These changes were made after seeing the misses, so the 50% row is not a clean held-out number; the 28% rows are. Tests for every change are in `tests/test_cte_union_joins.py`.
@@ -180,8 +183,6 @@ Recorded before v2 and v3 existed and before the v2 checks; kept for history. Ha
 | execution_checks | 33% | 0% | 64% | 4/8/0/10 |
 | full_verifier | 75% | 0% | 86% | 9/3/0/10 |
 | ground_truth_oracle (upper bound) | 100% | 0% | 100% | 12/0/0/10 |
-
-![Detection vs false positives](results/detection_vs_fpr.png)
 
 What the results show:
 
