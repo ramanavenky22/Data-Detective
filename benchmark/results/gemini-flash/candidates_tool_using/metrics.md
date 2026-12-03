@@ -5,6 +5,7 @@
 | execution_checks | 13 | 0% | 0% | n/a | 92% | 92% | 0/1/0/12 |
 | full_verifier | 13 | 0% | 0% | n/a | 92% | 92% | 0/1/0/12 |
 | ground_truth_oracle | 13 | 100% | 0% | 100% | 100% | 100% | 1/0/0/12 |
+| gemini-flash/self_critique | 13 | 0% | 17% | 0% | 77% | 91% | 0/1/2/10 |
 
 Detection rate by error type:
 
@@ -15,3 +16,4 @@ Detection rate by error type:
 | execution_checks | 0% |
 | full_verifier | 0% |
 | ground_truth_oracle | 100% |
+| gemini-flash/self_critique | 0% |

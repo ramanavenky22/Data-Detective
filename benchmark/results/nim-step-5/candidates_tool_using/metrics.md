@@ -5,6 +5,7 @@
 | execution_checks | 57 | n/a | 0% | n/a | 100% | 100% | 0/0/0/57 |
 | full_verifier | 57 | n/a | 0% | n/a | 100% | 100% | 0/0/0/57 |
 | ground_truth_oracle | 57 | n/a | 0% | n/a | 100% | 100% | 0/0/0/57 |
+| nim-step-5/self_critique | 57 | n/a | 0% | n/a | 100% | 100% | 0/0/0/57 |
 
 Detection rate by error type:
 
@@ -15,6 +16,7 @@ Detection rate by error type:
 | execution_checks |  |
 | full_verifier |  |
 | ground_truth_oracle |  |
+| nim-step-5/self_critique |  |
 
 By split (v1 = original cases the verifier was developed on; v2 = cases added later, with checks written after seeing them; v3 = held-out cases written by a teammate without seeing the newer checks):
 
@@ -25,3 +27,4 @@ By split (v1 = original cases the verifier was developed on; v2 = cases added la
 | execution_checks | n/a | 0% | 0/0/0/13 | n/a | 0% | 0/0/0/20 | n/a | 0% | 0/0/0/24 |
 | full_verifier | n/a | 0% | 0/0/0/13 | n/a | 0% | 0/0/0/20 | n/a | 0% | 0/0/0/24 |
 | ground_truth_oracle | n/a | 0% | 0/0/0/13 | n/a | 0% | 0/0/0/20 | n/a | 0% | 0/0/0/24 |
+| nim-step-5/self_critique | n/a | 0% | 0/0/0/13 | n/a | 0% | 0/0/0/20 | n/a | 0% | 0/0/0/24 |

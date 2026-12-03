@@ -141,7 +141,8 @@ Only the listed cases are evaluated, and results go to `results/<input folder>/<
 
 Caveats:
 
-- Column names are ignored when grading, but extra or missing output columns still count as a wrong answer.
+- Column names are ignored and extra output columns are allowed, but a missing answer column (or a missing or extra row) counts as a wrong answer.
+- To compare LLM self-critique with the verifier on the same generated queries, pass both: `--candidates .../candidates_tool_using.json --predictions .../predictions_self_critique.json`. Self-critique verdicts scored on their own would be graded against the hand-written bugs, which is not what the model reviewed.
 - In this mode `ground_truth_oracle` matches the label by construction.
 
 ### Scoring other methods

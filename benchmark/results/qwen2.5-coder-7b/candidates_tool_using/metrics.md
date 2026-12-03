@@ -5,6 +5,7 @@
 | execution_checks | 13 | 88% | 0% | 100% | 92% | 83% | 7/1/0/5 |
 | full_verifier | 13 | 100% | 0% | 100% | 100% | 100% | 8/0/0/5 |
 | ground_truth_oracle | 13 | 100% | 0% | 100% | 100% | 100% | 8/0/0/5 |
+| qwen2.5-coder-7b/self_critique | 13 | 50% | 0% | 100% | 69% | 56% | 4/4/0/5 |
 
 Detection rate by error type:
 
@@ -15,3 +16,4 @@ Detection rate by error type:
 | execution_checks | 88% |
 | full_verifier | 100% |
 | ground_truth_oracle | 100% |
+| qwen2.5-coder-7b/self_critique | 50% |
