@@ -8,11 +8,15 @@ from __future__ import annotations
 
 import json
 
+import guardrails
 import prompts
 from llm import LLM, parse_json
 from tools import ToolBox, execute, read_only_connection, schema_text
+from verifier import verify  # benchmark/ is on sys.path via tools
 
 MAX_TOOL_STEPS = 10
+# Placeholder for a missing query: fails to execute, so it is judged as wrong rather than crashing.
+FAILED_SQL = "SELECT * FROM generation_failed"
 TOOL_NAMES = {spec["function"]["name"] for spec in ToolBox.SPECS}
 
 
@@ -53,14 +57,20 @@ def tool_loop(llm: LLM, stage: str, messages: list[dict], toolbox: ToolBox, subm
         messages.append(reply)
 
         if reply.get("tool_calls"):
+            submitted = None
             for call in reply["tool_calls"]:
                 name = call["function"]["name"]
                 arguments = _parse_arguments(call["function"]["arguments"])
                 if name == submit_name:
-                    return arguments, messages
-                result = toolbox.call(name, arguments, role)
+                    submitted, result = arguments, {"status": "received"}
+                else:
+                    result = toolbox.call(name, arguments, role)
+                # Every tool call gets a result message, so the transcript stays valid if the
+                # conversation continues (e.g. a critic asks the executor for a fix).
                 messages.append({"role": "tool", "tool_call_id": call["id"],
                                  "content": json.dumps(result, default=str)})
+            if submitted is not None:
+                return submitted, messages
             continue
 
         text_calls = _text_tool_calls(reply["content"])
@@ -101,12 +111,16 @@ def generate_direct(llm: LLM, question: str) -> dict:
             "execution": execute(read_only_connection(), sql)}
 
 
+def make_plan(llm: LLM, question: str, schema: str, history: list[dict] | None = None) -> list[str]:
+    plan_reply = llm.chat("planner", prompts.planner_messages(question, schema, history), json_mode=True)
+    plan = parse_json(plan_reply["content"]).get("plan") or []
+    return [str(step) for step in plan] if isinstance(plan, list) else [str(plan)]
+
+
 def generate_with_tools(llm: LLM, question: str) -> dict:
     """Rung 2: planner writes steps, executor explores and queries with tools, then submits."""
     schema = schema_text()
-    plan_reply = llm.chat("planner", prompts.planner_messages(question, schema), json_mode=True)
-    plan = parse_json(plan_reply["content"]).get("plan") or []
-    plan = [str(step) for step in plan] if isinstance(plan, list) else [str(plan)]
+    plan = make_plan(llm, question, schema)
 
     toolbox = ToolBox()
     submission, _ = tool_loop(llm, "executor", prompts.executor_messages(question, schema, plan),
@@ -157,3 +171,86 @@ def critique(llm: LLM, question: str, sql: str, *, style: str = "checklist", wit
     if result["revised_sql"]:
         result["revised_execution"] = execute(read_only_connection(), result["revised_sql"])
     return result
+
+
+def _repair_issues(verdict: dict, checks: dict, verifier_in_loop: bool) -> list[dict]:
+    issues = []
+    if verdict["flagged"]:
+        issues += [{"source": "critic", "description": str(i.get("description", "")),
+                    "evidence": str(i.get("evidence", ""))} for i in verdict["issues"] if isinstance(i, dict)]
+        if not issues:
+            issues.append({"source": "critic", "description": verdict["explanation"], "evidence": ""})
+    if verifier_in_loop and checks["flagged"]:
+        issues += [{"source": "verifier", "description": f"Deterministic check '{c['name']}' failed.",
+                    "evidence": c["evidence"]} for c in checks["checks"] if c["status"] == "fail"]
+    return issues
+
+
+def analyze(llm: LLM, question: str, *, history: list[dict] | None = None, max_repairs: int = 1,
+            verifier_in_loop: bool = False, spec: dict | None = None, guard: bool = True,
+            emit=None) -> dict:
+    """Full Planner -> Executor -> Critic agent with a repair loop, as used by the web app.
+
+    After each submission the LLM critic reviews the executor's own plan, trace and SQL, and
+    the deterministic verifier checks the query. If the critic (or, with verifier_in_loop, the
+    verifier) finds problems, they are sent back to the executor as a fix request, up to
+    max_repairs times. emit(event) receives progress events for live display.
+    """
+    emit = emit or (lambda event: None)
+    schema = schema_text()
+
+    if guard:
+        refusal = guardrails.rule_check(question)
+        if refusal is None:
+            emit({"type": "stage", "stage": "scope_check"})
+            in_scope, reason = guardrails.scope_check(llm, question, schema)
+            if not in_scope:
+                refusal = f"This question can't be answered from the order database. {reason}".strip()
+        if refusal:
+            emit({"type": "refused", "reason": refusal})
+            return {"status": "refused", "reason": refusal, "rounds": []}
+
+    emit({"type": "stage", "stage": "planner"})
+    plan = make_plan(llm, question, schema, history)
+    emit({"type": "plan", "plan": plan})
+
+    current_round = {"index": 0}
+    toolbox = ToolBox(on_call=lambda entry: emit({"type": "tool_call", "round": current_round["index"], **entry}))
+    messages = prompts.executor_messages(question, schema, plan, history)
+    verifier_connection = read_only_connection()
+    rounds = []
+
+    for index in range(max_repairs + 1):
+        current_round["index"] = index
+        emit({"type": "stage", "stage": "executor", "round": index})
+        submission, messages = tool_loop(llm, "executor", messages, toolbox, prompts.SUBMIT_ANSWER_SPEC,
+                                         role="executor", required_key="sql")
+        sql = str(submission.get("sql") or submission.get("query") or "").strip()
+        execution = execute(read_only_connection(), sql)
+        answer, reasoning = str(submission.get("answer", "")), str(submission.get("reasoning", ""))
+        emit({"type": "submission", "round": index, "sql": sql, "answer": answer, "reasoning": reasoning,
+              "execution": execution})
+
+        emit({"type": "stage", "stage": "critic", "round": index})
+        context = {"plan": plan, "trace": toolbox.trace, "reasoning": reasoning}
+        verdict = critique(llm, question, sql or FAILED_SQL, analysis_context=context, stage="self_critic")
+        emit({"type": "critic", "round": index, **{k: verdict[k] for k in
+              ("flagged", "verdict", "issues", "explanation", "confidence", "revised_sql")}})
+
+        checks = verify(verifier_connection, sql or FAILED_SQL, spec).to_dict()
+        checks.pop("result", None)
+        emit({"type": "verifier", "round": index, "flagged": checks["flagged"], "checks": checks["checks"]})
+
+        issues = _repair_issues(verdict, checks, verifier_in_loop)
+        rounds.append({"index": index, "sql": sql, "answer": answer, "reasoning": reasoning,
+                       "execution": execution, "critic": verdict, "verifier": checks, "repair_issues": issues})
+        if not issues or index == max_repairs:
+            break
+        emit({"type": "repair_request", "round": index, "issues": issues})
+        messages.append({"role": "user", "content": prompts.repair_request(issues)})
+
+    final = rounds[-1]
+    status = "warning" if final["critic"]["flagged"] or final["verifier"]["flagged"] else "passed"
+    return {"status": status, "question": question, "plan": plan, "sql": final["sql"],
+            "answer": final["answer"], "execution": final["execution"], "rounds": rounds,
+            "trace": toolbox.trace}

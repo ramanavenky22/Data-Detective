@@ -5,6 +5,8 @@ Modes (the experiment ladder, plus critic ablations):
   direct            rung 1  question + schema -> SQL in one call, no tools (per unique question)
   tool_using        rung 2  planner -> executor with tools -> SQL + answer (per unique question)
   self_critique     rung 3  the same model reviews its own tool_using plan, trace and SQL
+  agent_repair      planner -> executor -> critic, critic issues sent back to the executor (1 repair round)
+  agent_repair_verifier    as agent_repair, but failed deterministic checks also trigger a repair
   critique_given    critic judges each case's candidate query (buggy_sql), no tools (all cases)
   critique_given_tools     ablation: the critic may inspect data and run queries
   critique_given_evidence  ablation: the critic is shown the deterministic verifier's check results
@@ -12,8 +14,10 @@ Modes (the experiment ladder, plus critic ablations):
 
 Raw records go to outputs/<model>/<mode>/<case_id>.json. Exports in outputs/<model>/:
 
-  candidates_direct.json, candidates_tool_using.json, candidates_self_critique_revised.json
+  candidates_direct.json, candidates_tool_using.json, candidates_self_critique_revised.json,
+  candidates_agent_repair*.json
       -> python benchmark/evaluate.py --candidates FILE
+  predictions_agent_repair*.json      (pair with the matching candidates file)
   predictions_self_critique.json      (pair with candidates_tool_using.json)
       -> python benchmark/evaluate.py --candidates .../candidates_tool_using.json --predictions FILE
   predictions_critique_given.json     (all critique_given* modes found)
@@ -45,11 +49,10 @@ from llm import LLM  # noqa: E402
 from verifier import verify  # noqa: E402
 
 GENERATION_MODES = ("direct", "tool_using", "self_critique")
+REPAIR_MODES = ("agent_repair", "agent_repair_verifier")
 CRITIQUE_GIVEN_MODES = ("critique_given", "critique_given_tools", "critique_given_evidence", "critique_given_plain")
-ALL_MODES = GENERATION_MODES + CRITIQUE_GIVEN_MODES
-
-# Placeholder for a generation that produced no SQL: fails to execute, so it counts as wrong.
-FAILED_SQL = "SELECT * FROM generation_failed"
+ALL_MODES = GENERATION_MODES + REPAIR_MODES + CRITIQUE_GIVEN_MODES
+FAILED_SQL = agent.FAILED_SQL
 
 
 def question_groups(cases: list[dict]) -> dict[str, dict]:
@@ -87,6 +90,10 @@ def run_one(model, mode: str, case: dict, critic_inputs: dict) -> dict:
             record["output"] = agent.generate_direct(llm, question)
         elif mode == "tool_using":
             record["output"] = agent.generate_with_tools(llm, question)
+        elif mode in REPAIR_MODES:
+            record["output"] = agent.analyze(llm, question, guard=False, max_repairs=1,
+                                             verifier_in_loop=mode == "agent_repair_verifier",
+                                             spec=case.get("verification_spec"))
         elif mode == "self_critique":
             source = critic_inputs["tool_using"]
             context = {k: source[k] for k in ("plan", "trace", "reasoning")}
@@ -168,6 +175,8 @@ def _status(mode: str, output: dict) -> str:
     if mode in ("direct", "tool_using"):
         execution = output["execution"]
         return f"error: {execution['error'][:80]}" if "error" in execution else f"{execution['row_count']} row(s)"
+    if mode in REPAIR_MODES:
+        return f"{output['status']} after {len(output['rounds'])} round(s)"
     return "flagged" if output["flagged"] else "accepted"
 
 
@@ -177,7 +186,9 @@ def export(model_name: str) -> None:
     if not root.exists():
         return
     summary = {}
-    candidates: dict[str, dict] = {"direct": {}, "tool_using": {}, "self_critique_revised": {}}
+    candidates: dict[str, dict] = {"direct": {}, "tool_using": {}, "self_critique_revised": {},
+                                   **{mode: {} for mode in REPAIR_MODES}}
+    repair_predictions: dict[str, dict] = {mode: {} for mode in REPAIR_MODES}
     self_critique_predictions: dict[str, bool] = {}
     given_predictions: dict[str, dict] = {}
 
@@ -200,6 +211,11 @@ def export(model_name: str) -> None:
             out, case_id = r["output"], r["case_id"]
             if mode in ("direct", "tool_using"):
                 candidates[mode][case_id] = (out or {}).get("sql") or FAILED_SQL
+            elif mode in REPAIR_MODES:
+                candidates[mode][case_id] = (out or {}).get("sql") or FAILED_SQL
+                if out is not None:
+                    # A final "warning" means the agent still doubts its answer after repair.
+                    repair_predictions[mode][case_id] = out["status"] == "warning"
             elif mode == "self_critique":
                 if out is None:
                     continue
@@ -217,6 +233,9 @@ def export(model_name: str) -> None:
         write(f"candidates_{mode}.json", data)
     if self_critique_predictions:
         write("predictions_self_critique.json", {f"{model_name}/self_critique": self_critique_predictions})
+    for mode, data in repair_predictions.items():
+        if data:
+            write(f"predictions_{mode}.json", {f"{model_name}/{mode}": data})
     write("predictions_critique_given.json", given_predictions)
     write("summary.json", summary)
     print(f"\nExported evaluator files to {root}")

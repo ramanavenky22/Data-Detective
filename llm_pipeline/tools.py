@@ -93,9 +93,10 @@ class ToolBox:
                 "required": ["query"]}}},
     ]
 
-    def __init__(self):
+    def __init__(self, on_call=None):
         self.connection = read_only_connection()
         self.trace: list[dict] = []
+        self.on_call = on_call  # optional callback(entry) for live progress, e.g. the web UI
 
     def get_schema(self) -> dict:
         return {"schema": schema_text()}
@@ -131,8 +132,11 @@ class ToolBox:
                 result = handler(**arguments)
             except TypeError as exc:
                 result = {"error": f"Bad arguments for {name}: {exc}"}
-        self.trace.append({"role": role, "tool": name, "arguments": arguments, "result": result,
-                           "latency_ms": round((time.perf_counter() - start) * 1000, 1)})
+        entry = {"role": role, "tool": name, "arguments": arguments, "result": result,
+                 "latency_ms": round((time.perf_counter() - start) * 1000, 1)}
+        self.trace.append(entry)
+        if self.on_call:
+            self.on_call(entry)
         return result
 
 

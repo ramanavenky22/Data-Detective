@@ -57,10 +57,21 @@ data before trusting the final query. Do not write the final SQL.
 Respond with a JSON object: {{"plan": ["<step 1>", "<step 2>", ...]}}"""
 
 
-def planner_messages(question: str, schema: str) -> list[dict]:
+def session_context(history: list[dict] | None, max_turns: int = 3) -> str:
+    """Earlier turns of an interactive session, so follow-up questions can refer back to them."""
+    if not history:
+        return ""
+    lines = ["Earlier in this session (use only if the question refers back to it):"]
+    for turn in history[-max_turns:]:
+        lines.append(f"- Question: {turn['question']}\n  SQL: {turn.get('sql') or '(none)'}\n"
+                     f"  Answer: {turn.get('answer') or '(none)'}")
+    return "\n".join(lines) + "\n\n"
+
+
+def planner_messages(question: str, schema: str, history: list[dict] | None = None) -> list[dict]:
     return [
         {"role": "system", "content": PLANNER_SYSTEM},
-        {"role": "user", "content": f"Schema:\n{schema}\n\nQuestion: {question}"},
+        {"role": "user", "content": f"Schema:\n{schema}\n\n{session_context(history)}Question: {question}"},
     ]
 
 
@@ -82,12 +93,25 @@ query to see its result. When you are confident, call submit_answer with the fin
 answer and your reasoning. Use the tools; do not guess values you can look up."""
 
 
-def executor_messages(question: str, schema: str, plan: list[str]) -> list[dict]:
+def executor_messages(question: str, schema: str, plan: list[str],
+                      history: list[dict] | None = None) -> list[dict]:
     plan_text = "\n".join(f"{i}. {step}" for i, step in enumerate(plan, 1))
     return [
         {"role": "system", "content": EXECUTOR_SYSTEM},
-        {"role": "user", "content": f"Schema:\n{schema}\n\nQuestion: {question}\n\nPlan:\n{plan_text}"},
+        {"role": "user", "content": (f"Schema:\n{schema}\n\n{session_context(history)}"
+                                     f"Question: {question}\n\nPlan:\n{plan_text}")},
     ]
+
+
+def repair_request(issues: list[dict]) -> str:
+    """Critic feedback sent back to the executor, asking it to fix its analysis."""
+    lines = ["A reviewer checked your submitted analysis and found these problems:"]
+    for issue in issues:
+        evidence = f" (evidence: {issue['evidence']})" if issue.get("evidence") else ""
+        lines.append(f"- [{issue.get('source', 'reviewer')}] {issue.get('description', '')}{evidence}")
+    lines.append("Investigate each point with the tools. If a point is valid, fix the query; if it is not, "
+                 "keep the query and say why in your reasoning. Then call submit_answer again.")
+    return "\n".join(lines)
 
 
 # --- Critic ----------------------------------------------------------------------------------
