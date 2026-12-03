@@ -138,7 +138,7 @@ def score(rows: list[dict], method: str) -> dict:
 REFERENCE_METHODS = {"execution_success", "ground_truth_oracle"}
 
 
-def _chart_rows(metrics: list[dict], baseline: dict | None):
+def _chart_rows(metrics: list[dict], baseline: dict | None, labels: tuple[str, str]):
     """(label, is_reference, {series: (rate, hits, total)} for detection and FPR) per row.
 
     With a held-out split (v3) present, each method gets an in-sample bar (v1 + v2) and a
@@ -146,7 +146,7 @@ def _chart_rows(metrics: list[dict], baseline: dict | None):
     """
     held_out = any("v3" in m["by_split"] for m in metrics) and any(
         s != "v3" for m in metrics for s in m["by_split"])
-    series = ["v1 + v2 (checks built on these)", "v3 (held out)"] if held_out else ["All cases"]
+    series = list(labels) if held_out else ["All cases"]
 
     def counts(parts):
         tp = sum(p["tp_fn_fp_tn"][0] for p in parts); fn = sum(p["tp_fn_fp_tn"][1] for p in parts)
@@ -171,7 +171,8 @@ def _chart_rows(metrics: list[dict], baseline: dict | None):
     return series, rows
 
 
-def write_chart(metrics: list[dict], path: Path, title: str, baseline: dict | None = None) -> None:
+def write_chart(metrics: list[dict], path: Path, title: str, baseline: dict | None = None,
+                labels: tuple[str, str] = ("v1 + v2 (checks built on these)", "v3 (held out)")) -> None:
     """Two panels sharing the method rows: bugs caught, and correct queries wrongly flagged.
 
     Every bar is labelled with its count (e.g. 0/10), and a zero is drawn as a short tick in
@@ -183,7 +184,13 @@ def write_chart(metrics: list[dict], path: Path, title: str, baseline: dict | No
 
     colors = ["#2a78d6", "#eb6834"]  # categorical slots 1-2 (validated default palette)
     ink, muted, grid, surface = "#1f1f1e", "#6b6a64", "#e4e3de", "#fcfcfb"
-    series, rows = _chart_rows(metrics, baseline)
+    # Methods scored on fewer cases than the rest (e.g. a trial run on one case) are not
+    # comparable, so they are left out and named in the title.
+    full = max(m["n_cases"] for m in metrics)
+    partial = [m["method"] for m in metrics if m["n_cases"] < full]
+    if partial:
+        title += "\nNot shown, run on fewer cases: " + ", ".join(partial)
+    series, rows = _chart_rows([m for m in metrics if m["n_cases"] == full], baseline, labels)
     n = len(series)
     height = 0.8 / n
     fig, axes = plt.subplots(1, 2, figsize=(11, 0.62 * len(rows) * max(n, 1.4) + 1.9), sharey=True,
@@ -197,8 +204,11 @@ def write_chart(metrics: list[dict], path: Path, title: str, baseline: dict | No
             for slot, name in enumerate(present):
                 k = series.index(name)
                 hits, total = row[index][name]
-                rate = 100 * hits / total if total else 0
                 yy = y - (slot - (len(present) - 1) / 2) * height
+                if not total:
+                    ax.text(1.5, yy, "n/a (0/0)", va="center", fontsize=8.5, color=muted)
+                    continue
+                rate = 100 * hits / total
                 if rate > 0:
                     ax.barh(yy, rate, height=height - 0.05, color=colors[k])
                 else:
@@ -222,9 +232,12 @@ def write_chart(metrics: list[dict], path: Path, title: str, baseline: dict | No
         handles = [plt.Rectangle((0, 0), 1, 1, color=c) for c in colors[:n]]
         fig.legend(handles, series, loc="lower left", ncol=n, frameon=False, fontsize=9, labelcolor=ink,
                    bbox_to_anchor=(0.01, 0.0))
-    fig.suptitle(title, x=0.01, ha="left", color=ink, fontsize=11)
-    top = 1 - 0.5 / fig.get_figheight() * (title.count("\n") + 1)
-    fig.tight_layout(rect=(0, 0.035 if n > 1 else 0, 1, top))
+    import textwrap
+    title = "\n".join(textwrap.fill(line, 125) for line in title.split("\n"))
+    fig.suptitle(title, x=0.01, y=0.995, ha="left", va="top", color=ink, fontsize=11)
+    fig.tight_layout(rect=(0, 0.035 if n > 1 else 0, 1, 1))
+    # Leave just the figure title (about 0.22 in per line) plus the panel titles above the axes.
+    fig.subplots_adjust(top=1 - (0.45 + 0.22 * (title.count("\n") + 1)) / fig.get_figheight())
     fig.savefig(path, dpi=150, facecolor=surface)
     plt.close(fig)
 
@@ -254,6 +267,13 @@ def main() -> int:
 
     external = json.loads(args.predictions.read_text(encoding="utf-8")) if args.predictions else {}
     candidates = load_candidates(args.candidates, cases) if args.candidates else None
+    if external and candidates is None:
+        # Verdicts produced elsewhere may cover only some cases (e.g. an older run on the
+        # original 22). Score every method on those cases so the rows are comparable.
+        covered = set().union(*(set(v) for v in external.values()))
+        if covered and len(covered) < len(cases):
+            cases = [c for c in cases if c["case_id"] in covered]
+            print(f"Predictions cover {len(cases)} cases; scoring all methods on those.")
     if candidates is not None:
         print(f"Judging {len(candidates)} external candidate queries from {args.candidates}.")
 
@@ -379,8 +399,18 @@ def main() -> int:
             else:
                 baseline = None
                 source = args.candidates or args.predictions
-                title = f"Methods judged on {source.parent.name}/{source.stem}"
-            write_chart(metrics, args.out / "detection_vs_fpr.png", title, baseline)
+                if args.candidates is not None:
+                    title = (f"{source.parent.name}: methods judging its {source.stem.removeprefix('candidates_')} "
+                             "SQL (a bug = a wrong answer)")
+                    if "verify_repair" in source.stem:
+                        title += ("\nThese are final queries the verifier already passed during repair, "
+                                  "so its detection here is near 0 by construction.")
+                    labels = ("v1 + v2 questions", "v3 questions (held out)")
+                else:
+                    title = f"{source.parent.name}: critics on the hand-written candidate queries"
+                    labels = ("v1 + v2 (verifier checks built on these)", "v3 (held out)")
+            write_chart(metrics, args.out / "detection_vs_fpr.png", title, baseline,
+                        *(() if args.candidates is None and args.predictions is None else (labels,)))
         except ImportError:
             print("matplotlib not installed; skipping chart (pip install matplotlib).", file=sys.stderr)
     print(f"\nWrote results to {args.out}")
