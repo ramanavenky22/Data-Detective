@@ -1,0 +1,35 @@
+{
+  "source": "nim-step-5/critique_given",
+  "case_id": "case_030_fanout_carrier",
+  "judgment": {
+    "identifies_defect": true,
+    "grounded": true,
+    "reason": "The explanation correctly identifies the one-to-many shipments join as duplicating order item rows before aggregation, and supports it with schema/query evidence about shipments being keyed by order_id."
+  },
+  "error": null,
+  "llm_calls": [
+    {
+      "stage": "evidence_judge",
+      "messages": [
+        {
+          "role": "system",
+          "content": "You grade the explanation a reviewer gave for flagging a SQL query as wrong.\nYou are told the defect the query is known to contain. Decide two things:\n\nidentifies_defect: true if the explanation names the same underlying problem as the known\ndefect, in any wording (e.g. \"joins items on customer_id\" for a wrong join key). Mentioning\nother issues as well is fine. False if it only flags unrelated or generic problems, or\nmisdiagnoses the cause.\n\ngrounded: true if the explanation backs its claim with specific evidence from the query\ntext, the schema, or the data/result (a named column, join key, filter value, number or row\ncount), not only a general assertion.\n\nRespond with a JSON object:\n{\"identifies_defect\": true|false, \"grounded\": true|false, \"reason\": \"<one sentence>\"}"
+        },
+        {
+          "role": "user",
+          "content": "Question: What is the total item revenue of completed orders for each shipping carrier?\n\nQuery:\nSELECT s.carrier, SUM(oi.quantity * oi.unit_price) AS revenue FROM orders o JOIN order_items oi ON oi.order_id = o.order_id JOIN shipments s ON s.order_id = o.order_id WHERE o.status = 'completed' GROUP BY s.carrier ORDER BY s.carrier;\n\nKnown defect: duplicate_aggregation: FastShip carried O1001 ($40), O1002 ($10) and O1006 ($40): $90. SlowPost carried O1003 ($60) and O1005 ($100): $160. O1005 has two shipments, so joining shipments directly counts its $100 twice: $260.\n\nReviewer's explanation:\n- Joining shipments to order_items fans out each order's item rows once per shipment. Because an order can be split into several shipments, SUM(oi.quantity * oi.unit_price) is multiplied by the number of shipments for that order, overstating revenue (especially when an order has multiple shipments with the same carrier). Evidence: Business note: 'an order can be split into several shipments'; shipments has one row per shipment keyed by order_id, so the orders->shipments join is one-to-many and duplicates the order_items rows before aggregation.\nSummary: The completed-status filter and the gross-revenue definition (no discount subtraction) are correct, and grouping by carrier is the right level. The flaw is the one-to-many join to shipments: item revenue must be computed once per order and then associated with carriers, not summed after the shipment join multiplies rows."
+        }
+      ],
+      "response": {
+        "role": "assistant",
+        "content": "{\"identifies_defect\": true, \"grounded\": true, \"reason\": \"The explanation correctly identifies the one-to-many shipments join as duplicating order item rows before aggregation, and supports it with schema/query evidence about shipments being keyed by order_id.\"}"
+      },
+      "prompt_tokens": 544,
+      "completion_tokens": 194,
+      "cost_usd": 0.0,
+      "latency_ms": 7332.9,
+      "temperature": 0.0,
+      "error": null
+    }
+  ]
+}

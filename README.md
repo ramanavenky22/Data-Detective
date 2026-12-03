@@ -19,7 +19,7 @@ Option 2 — LLMs + AI Agent System
 | Path | What it holds |
 |---|---|
 | `benchmark/` | The DuckDB dataset, 83 test cases in three splits, the deterministic verifier, the evaluator and all results. Start with [benchmark/README.md](benchmark/README.md). |
-| `llm_pipeline/` | The LLM side: direct generation, the tool-using agent (planner, executor with `get_schema` / `inspect_table` / `run_sql`, critic), self-critique, verify-then-repair, few-shot prompts, model registry and the cross-model report. |
+| `llm_pipeline/` | The LLM side: direct generation, the tool-using agent (planner, executor with `get_schema` / `inspect_table` / `run_sql`, critic), self-critique, verify-then-repair, few-shot prompts, model registry, the cross-model report and the evidence-quality scorer (`evidence_quality.py`). |
 | `tests/` | Regression tests for the verifier, evaluator, grader and pipeline. |
 
 ## Running It

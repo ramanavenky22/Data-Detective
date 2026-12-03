@@ -1,0 +1,35 @@
+{
+  "source": "nim-nemotron-lightning-30b/critique_given_tools",
+  "case_id": "case_049_net_revenue_by_channel",
+  "judgment": {
+    "identifies_defect": true,
+    "grounded": true,
+    "reason": "The explanation correctly identifies the duplicate-row aggregation caused by joining order_discounts at line level and cites the specific join and SUM expression."
+  },
+  "error": null,
+  "llm_calls": [
+    {
+      "stage": "evidence_judge",
+      "messages": [
+        {
+          "role": "system",
+          "content": "You grade the explanation a reviewer gave for flagging a SQL query as wrong.\nYou are told the defect the query is known to contain. Decide two things:\n\nidentifies_defect: true if the explanation names the same underlying problem as the known\ndefect, in any wording (e.g. \"joins items on customer_id\" for a wrong join key). Mentioning\nother issues as well is fine. False if it only flags unrelated or generic problems, or\nmisdiagnoses the cause.\n\ngrounded: true if the explanation backs its claim with specific evidence from the query\ntext, the schema, or the data/result (a named column, join key, filter value, number or row\ncount), not only a general assertion.\n\nRespond with a JSON object:\n{\"identifies_defect\": true|false, \"grounded\": true|false, \"reason\": \"<one sentence>\"}"
+        },
+        {
+          "role": "user",
+          "content": "Question: What was net revenue by sales channel for completed orders, where net revenue means gross item revenue minus each order's total recorded discounts exactly once?\n\nQuery:\nSELECT o.sales_channel, SUM(oi.quantity * oi.unit_price - COALESCE(d.discount_amount, 0)) AS net_revenue FROM orders o JOIN order_items oi USING (order_id) LEFT JOIN order_discounts d USING (order_id) WHERE o.status = 'completed' GROUP BY o.sales_channel ORDER BY o.sales_channel;\n\nKnown defect: duplicate_aggregation: Each order's recorded discount total is subtracted once from its gross item revenue. The buggy line-level join repeats each O1001 discount across both item rows, raising online net revenue to 76.00.\n\nReviewer's explanation:\n- The query subtracts discounts per row resulting from a cross product of order_items and order_discounts, not once per order. Evidence: LEFT JOIN order_discounts d USING (order_id) creates duplicate rows when an order has multiple items or multiple discounts. The expression SUM(oi.quantity * oi.unit_price - COALESCE(d.discount_amount, 0)) then subtracts discount amounts multiple times (once per item row), over\u2011subtracting the total discounts for orders with several items or several discount records.\nSummary: Net revenue must be gross item revenue per order minus each order's total recorded discounts exactly once. The given query aggregates over duplicated rows, so discounts are not deducted exactly once per order, making the result incorrect."
+        }
+      ],
+      "response": {
+        "role": "assistant",
+        "content": "{\"identifies_defect\": true, \"grounded\": true, \"reason\": \"The explanation correctly identifies the duplicate-row aggregation caused by joining order_discounts at line level and cites the specific join and SUM expression.\"}"
+      },
+      "prompt_tokens": 521,
+      "completion_tokens": 299,
+      "cost_usd": 0.0,
+      "latency_ms": 10045.0,
+      "temperature": 0.0,
+      "error": null
+    }
+  ]
+}

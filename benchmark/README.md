@@ -251,13 +251,25 @@ What the results show:
 - **The strongest model leaves nothing to catch.** Step-5's tool-using agent answered all 57 questions correctly, so detection and repair can only be measured on the two smaller models (19 wrong answers in total, a small sample).
 - **Tools help the mid-size model, not the small one.** Laguna's tool-using agent is less accurate than its direct answers (79% vs 84%).
 
+**Evidence quality.** When a method flags a buggy hand-written query, does its explanation name the planted defect? `llm_pipeline/evidence_quality.py` scores all 593 such flags. Step-5 judges each explanation against the case's `evidence_expectations` without being told which method wrote it, and it also judges whether the explanation cites concrete query, schema or data evidence. Separately, each critic's suggested fix (`revised_sql`) is run and graded like any LLM SQL. Full table: [results/evidence_quality/evidence_quality.md](results/evidence_quality/evidence_quality.md).
+
+| Source | Flags | Names the defect | Cites evidence | Suggested fix correct |
+|---|---:|---:|---:|---:|
+| Deterministic verifier | 41 | 100% | 98% | (no fixes) |
+| Step-5 critics (4 variants) | 194 | 100% | 100% | 98–100% |
+| Nemotron 30B critics (4 variants) | 193 | 100% | 100% | 96–98% |
+| Laguna XS critics (4 variants) | 165 | 97–100% | 95–100% | 92–95% |
+
+- **Evidence quality does not separate the methods.** When a method catches one of these single planted bugs, it almost always names the right cause and points to the query or data. The difference between methods is whether they catch the bug at all, plus how often a critic's fix is right (the small model's fixes are wrong 5–8% of the time).
+- **The judge was checked.** For the verifier there is an objective label, whether a failed check was built for the case's error type, and the judge agrees with it on 41 of 41. I hand-checked 19 judgments (14 at random, plus every one marked as a miss or ungrounded) and agree with 18. The one disagreement: Laguna on case 049 names fan-out but gets its direction backwards, and the judge counted that as correct. Laguna's two real misdiagnoses (case 032, which it blames on the join instead of the `'Retail'` capitalisation) were caught.
+- **Limits.** The judge is one of the models it judges (Step-5 scores 100% on its own explanations, as do the other two large-model critics). Each planted bug is a single, clear defect, which makes naming it easy; this would be a harder test on real generated SQL with several problems.
+
 Caveats:
 
 - **Grader fixed after seeing these outputs.** The first grading marked an answer wrong if it showed extra helper columns (e.g. an order count next to revenue) or rounded a share to 4 decimals, which made the tool-using agent look worse than direct generation. `candidate_answers_question` now allows extra columns and compares numbers at the less precise value's precision (never coarser than 2 decimals). All 25 answers this changed were checked by hand and are correct.
 - **Verifier fixed after seeing these outputs.** Its first run on this LLM SQL had 13 false alarms on 614 correct answers (7 distinct queries), from six general gaps: a scalar subquery reading a filtered CTE, a CTE's GROUP BY applied to an outer query with no FROM, an as-of bound written as `HAVING MAX(col) <= date`, helper totals checked as rates, outer-join NULL rows counted as fan-out, and nested `LOWER(TRIM(col))`. All six are fixed with tests, the hand-written results did not change, and the 6 repair runs and 3 evidence critiques the old verdicts affected were re-run. The 0 false alarms above are therefore in-sample.
 - **Earlier runs.** Gemini Flash and a local Qwen2.5-Coder 7B ran the original 13 questions before revenue was defined in `schema.sql`; their re-graded results are in `results/gemini-flash/` and `results/qwen2.5-coder-7b/` and are not comparable with the NIM runs.
 - **The verifier gets a written spec; the LLMs do not.** Each case's `verification_spec` (required filters, grouping, date range, averaging grain, and so on) is written by hand from the question. The LLM critics and self-critique see only the question. In real use someone, or a model, would have to write that spec, so the verifier's numbers assume a correct one.
-- **Evidence quality is not measured.** The proposal lists it as a metric, and each case has `evidence_expectations`, but no score compares a critic's or the verifier's explanation with them.
 - Costs are $0 (NIM free tier), so cost is compared by tokens per case in the comparison report, not dollars. Wall times include waiting for the 20 requests/minute limit.
 
 ## Next Steps
