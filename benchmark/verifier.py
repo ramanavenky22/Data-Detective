@@ -106,17 +106,17 @@ def _string_literal(node: exp.Expression) -> str | None:
     return node.this if isinstance(node, exp.Literal) and node.is_string else None
 
 
-def _equality_filters(where: exp.Expression | None, include_subqueries: bool = True):
+def _equality_filters(where: exp.Expression | None):
     """Yield (column, literal) pairs for `col = 'x'` and `col IN ('x', ...)` predicates.
 
-    With include_subqueries=False, predicates inside a nested SELECT (EXISTS, IN (SELECT ...),
-    scalar subqueries) are skipped: they do not filter the rows of the enclosing query.
+    Predicates inside a nested SELECT (EXISTS, IN (SELECT ...), scalar subqueries) are
+    skipped: that SELECT is its own scope, or does not define rows at all.
     """
     if where is None:
         return
     owner = where.find_ancestor(exp.Select)
     for node in where.find_all(exp.EQ, exp.In):
-        if not include_subqueries and node.find_ancestor(exp.Select) is not owner:
+        if node.find_ancestor(exp.Select) is not owner:
             continue
         if isinstance(node, exp.EQ):
             left, right = node.this, node.expression
@@ -194,25 +194,101 @@ def _join_key_problems(select, aliases, fk_pairs, columns_by_table) -> tuple[lis
     return problems, checked
 
 
-def check_required_filters(select, spec, aliases, columns_by_table) -> CheckResult:
-    """The WHERE clause must enforce the population restrictions stated in the question."""
+def _conjuncts(node: exp.Expression):
+    """Yield the top-level AND terms of a condition (each one must hold for a row to pass)."""
+    while isinstance(node, exp.Paren):
+        node = node.this
+    if isinstance(node, exp.And):
+        yield from _conjuncts(node.this)
+        yield from _conjuncts(node.expression)
+    else:
+        yield node
+
+
+def _row_restrictions(select: exp.Select):
+    """Conditions that remove rows from this SELECT: its WHERE and the ON of inner joins.
+
+    The ON of an outer join is excluded: it does not remove rows of the preserved side.
+    """
+    if select.args.get("where") is not None:
+        yield from _conjuncts(select.args["where"].this)
+    for join in select.args.get("joins") or []:
+        if join.args.get("on") is not None and not join.side:
+            yield from _conjuncts(join.args["on"])
+
+
+def _literal_set(node: exp.Expression) -> tuple[exp.Column, set[str], bool] | None:
+    """Classify one condition as (column, literals, negated) for col = / <> / IN / NOT IN literals."""
+    negated = False
+    if isinstance(node, exp.Not):
+        node, negated = node.this, True
+    if isinstance(node, (exp.EQ, exp.NEQ)):
+        left, right = node.this, node.expression
+        if isinstance(right, exp.Column):
+            left, right = right, left
+        literal = _string_literal(right)
+        if isinstance(left, exp.Column) and literal is not None:
+            return left, {literal}, negated != isinstance(node, exp.NEQ)
+    if isinstance(node, exp.In) and isinstance(node.this, exp.Column) and not node.args.get("query"):
+        literals = [_string_literal(item) for item in node.expressions]
+        if literals and all(lit is not None for lit in literals):
+            return node.this, set(literals), negated
+    return None
+
+
+def check_required_filters(scopes, spec, columns_by_table, connection=None) -> CheckResult:
+    """The rows being aggregated must be restricted to the population the question states.
+
+    A restriction counts only if it is a top-level AND condition of a WHERE or inner-join ON
+    in a row-defining scope; EXISTS / IN subqueries, CASE and OR branches do not restrict the
+    rows. `col = 'v'` and `col IN ('v')` always count. With a connection, an exclusion such as
+    `col <> 'x'` or `col NOT IN (...)` also counts when it leaves exactly {'v'} among the
+    column's stored values (this reads the data, so the static-only ablation omits it).
+    """
     name = "required_filters"
     required = spec.get("required_filters") or []
     if not required:
         return CheckResult(name, STATIC, "skip", "Question states no population filter.")
-    present = set()
-    for scope in _row_source_selects(select):
-        where = scope.args.get("where")
-        present |= {(col.name.lower(), literal)
-                    for col, literal in _equality_filters(where.this if where else None)}
-    missing = [f"{r['column']} = '{r['value']}'" for r in required if (r["column"].lower(), r["value"]) not in present]
+
+    domains: dict[tuple[str, str], set[str]] = {}
+
+    def allowed_values(col, literals, negated, aliases) -> set[str] | None:
+        if not negated:
+            return literals
+        if connection is None:
+            return None
+        table = _resolve(col, aliases, columns_by_table)
+        if table is None:
+            return None
+        key = (table, col.name.lower())
+        if key not in domains:
+            domains[key] = {r[0] for r in connection.execute(
+                f"SELECT DISTINCT {col.name} FROM {table} WHERE {col.name} IS NOT NULL").fetchall()}
+        return domains[key] - literals
+
+    satisfied, via_exclusion = set(), []
+    for select, aliases in scopes:
+        for condition in _row_restrictions(select):
+            parsed = _literal_set(condition)
+            if parsed is None:
+                continue
+            col, literals, negated = parsed
+            allowed = allowed_values(col, literals, negated, aliases)
+            for r in required:
+                if col.name.lower() == r["column"].lower() and allowed == {r["value"]}:
+                    satisfied.add((r["column"].lower(), r["value"]))
+                    if negated:
+                        via_exclusion.append(f"{condition.sql()} leaves only '{r['value']}' in the data")
+    missing = [f"{r['column']} = '{r['value']}'" for r in required
+               if (r["column"].lower(), r["value"]) not in satisfied]
     if missing:
         return CheckResult(
             name, STATIC, "fail",
             "Question restricts the population to " + ", ".join(missing)
-            + " but no WHERE clause scoping the aggregated rows enforces it.",
+            + " but no WHERE or join condition restricting the aggregated rows enforces it.",
         )
-    return CheckResult(name, STATIC, "pass", "All question filters are enforced by a WHERE clause.")
+    note = f" ({'; '.join(via_exclusion)})" if via_exclusion else ""
+    return CheckResult(name, STATIC, "pass", "All question filters restrict the aggregated rows." + note)
 
 
 def _row_source_selects(select: exp.Select) -> list[exp.Select]:
@@ -259,12 +335,21 @@ def check_grouping(select, spec) -> CheckResult:
                 select, group = scope, scope.args["group"]
                 break
     actual = set()
-    if group is not None:
+    if group is not None and group.args.get("all"):
+        # GROUP BY ALL groups by every selected expression that is not an aggregate.
+        for target in select.expressions:
+            inner = target.this if isinstance(target, exp.Alias) else target
+            if inner.find(exp.AggFunc) is None:
+                actual.add(inner.name.lower() if isinstance(inner, exp.Column) else target.alias_or_name.lower())
+    elif group is not None:
         for item in group.expressions:
             if isinstance(item, exp.Column):
                 actual.add(item.name.lower())
             elif isinstance(item, exp.Literal):  # GROUP BY 1, 2 -> resolve positional
-                position = int(item.this) - 1
+                position = int(item.this) - 1 if item.is_int else -1
+                if not 0 <= position < len(select.expressions):
+                    actual.add(item.sql().lower())
+                    continue
                 target = select.expressions[position]
                 inner = target.this if isinstance(target, exp.Alias) else target
                 actual.add(inner.name.lower() if isinstance(inner, exp.Column) else target.alias_or_name.lower())
@@ -345,7 +430,7 @@ def check_filter_domain(connection, scopes, columns_by_table) -> CheckResult:
         conditions = [select.args["where"].this] if select.args.get("where") else []
         conditions += [j.args["on"] for j in select.args.get("joins") or [] if j.args.get("on") is not None]
         for condition in conditions:
-            for col, literal in _equality_filters(condition, include_subqueries=False):
+            for col, literal in _equality_filters(condition):
                 table = _resolve(col, aliases, columns_by_table)
                 if table is None or (table, col.name.lower(), literal) in seen:
                     continue
@@ -420,7 +505,9 @@ def verify(connection: duckdb.DuckDBPyConnection, sql: str, spec: dict | None = 
         with_clause = select.args.get("with_") or select.args.get("with")
         if STATIC in kinds:
             checks.append(check_join_keys(scopes, meta, columns_by_table))
-            checks.append(check_required_filters(select, spec, aliases, columns_by_table))
+            # The domain lookup for `<>` / NOT IN reads data, so only the full verifier gets it.
+            checks.append(check_required_filters(scopes, spec, columns_by_table,
+                                                 connection if EXECUTION in kinds else None))
             checks.append(check_grouping(select, spec))
         if EXECUTION in kinds:
             checks.append(check_fanout(connection, scopes, with_clause, meta, columns_by_table))
