@@ -9,6 +9,8 @@ from decimal import Decimal
 from pathlib import Path
 
 import duckdb
+import sqlglot
+from sqlglot import exp
 
 BENCHMARK_DIR = Path(__file__).resolve().parent
 DATA_DIR = BENCHMARK_DIR / "data"
@@ -32,6 +34,29 @@ def connect() -> duckdb.DuckDBPyConnection:
             f"COPY {table_name} FROM {sql_string(str(csv_path))} (HEADER, DELIMITER ',')"
         )
     return connection
+
+
+_FORBIDDEN_NODES = (exp.Insert, exp.Update, exp.Delete, exp.Create, exp.Drop, exp.Alter, exp.Command,
+                    exp.Copy, exp.Pragma, exp.Set, exp.Merge)
+
+
+def check_read_only(sql: str) -> str | None:
+    """Return a rejection reason, or None if the SQL is a single read-only query.
+
+    Used both for the LLM's tool calls and before the verifier/evaluator execute a
+    candidate, so a generated DELETE or CREATE cannot change the shared benchmark data.
+    """
+    try:
+        statements = [s for s in sqlglot.parse(sql, read="duckdb") if s is not None]
+    except sqlglot.errors.SqlglotError as exc:  # ParseError and TokenError (e.g. unclosed quote)
+        return f"SQL parse error: {str(exc).splitlines()[0][:300]}"
+    if len(statements) != 1:
+        return "Exactly one SQL statement is allowed."
+    if not isinstance(statements[0], exp.Query):
+        return "Only SELECT queries are allowed."
+    if any(statements[0].find(node) for node in _FORBIDDEN_NODES):
+        return "Only SELECT queries are allowed."
+    return None
 
 
 def _plain(value):

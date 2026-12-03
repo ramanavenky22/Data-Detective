@@ -14,13 +14,10 @@ import sys
 import threading
 import time
 
-import sqlglot
-from sqlglot import exp
-
 from config import BENCHMARK_DIR
 
 sys.path.insert(0, str(BENCHMARK_DIR))
-from db import SCHEMA_PATH, TABLES, connect, run_query  # noqa: E402
+from db import SCHEMA_PATH, TABLES, check_read_only, connect, run_query  # noqa: E402,F401
 
 QUERY_TIMEOUT_S = 10
 MAX_ROWS = 50
@@ -35,22 +32,6 @@ def read_only_connection():
     connection.execute("SET enable_external_access = false")
     connection.execute("SET lock_configuration = true")
     return connection
-
-
-def check_read_only(sql: str) -> str | None:
-    """Return a rejection reason, or None if the SQL is a single read-only query."""
-    try:
-        statements = [s for s in sqlglot.parse(sql, read="duckdb") if s is not None]
-    except sqlglot.errors.ParseError as exc:
-        return f"SQL parse error: {exc}"
-    if len(statements) != 1:
-        return "Exactly one SQL statement is allowed."
-    if not isinstance(statements[0], exp.Query):
-        return "Only SELECT queries are allowed."
-    forbidden = (exp.Insert, exp.Update, exp.Delete, exp.Create, exp.Drop, exp.Alter, exp.Command)
-    if any(statements[0].find(node) for node in forbidden):
-        return "Only SELECT queries are allowed."
-    return None
 
 
 def execute(connection, sql: str) -> dict:
