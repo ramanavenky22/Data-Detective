@@ -37,7 +37,8 @@ import sys
 import time
 from pathlib import Path
 
-from db import BENCHMARK_DIR, connect, load_cases, results_equal, results_match_values, run_query
+from db import (BENCHMARK_DIR, check_read_only, connect, load_cases, results_equal, results_match_values,
+                run_query)
 from verifier import EXECUTION, STATIC, verify
 
 METHODS = {
@@ -192,11 +193,15 @@ def main() -> int:
             # executing it and comparing with the trusted result. Column names are ignored,
             # since a generated query may name its output columns differently.
             candidate, source = candidates[case["case_id"]], args.candidates.name
-            try:
-                candidate_correct = results_match_values(run_query(connection, candidate),
-                                                         case["expected_correct_result"])
-            except Exception:  # noqa: BLE001
+            if check_read_only(candidate):
+                # Not executed: a generated DELETE/CREATE would change the data for later cases.
                 candidate_correct = False
+            else:
+                try:
+                    candidate_correct = results_match_values(run_query(connection, candidate),
+                                                             case["expected_correct_result"])
+                except Exception:  # noqa: BLE001
+                    candidate_correct = False
             label = not candidate_correct
             error_type = "candidate_wrong" if label else "candidate_correct"
         else:

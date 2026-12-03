@@ -22,7 +22,7 @@ import duckdb
 import sqlglot
 from sqlglot import exp
 
-from db import load_schema_metadata, run_query, sql_string
+from db import check_read_only, load_schema_metadata, run_query, sql_string
 
 STATIC = "static"        # query text + schema metadata only
 EXECUTION = "execution"  # requires executing the query or probe queries
@@ -365,6 +365,11 @@ def verify(connection: duckdb.DuckDBPyConnection, sql: str, spec: dict | None = 
     meta = load_schema_metadata()
     columns_by_table = _columns_by_table(connection)
 
+    rejection = check_read_only(sql)
+    if rejection:
+        # Never execute a non-query: it could change the shared database for later cases.
+        check = CheckResult("read_only", STATIC, "fail", f"Not a single read-only query: {rejection}")
+        return Verdict(flagged=True, checks=[check], error=rejection)
     try:
         result = run_query(connection, sql)
     except duckdb.Error as error:
