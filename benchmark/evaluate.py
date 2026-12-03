@@ -20,7 +20,8 @@ To judge externally generated SQL (e.g. from the LLM pipeline) instead of the
 hand-written buggy_sql, pass --candidates FILE, where FILE is JSON:
     {"case_id": "SELECT ...", ...}
 Only the listed cases are evaluated. Each candidate's label is derived by executing it
-and comparing its result with expected_correct_result (column names ignored): a
+and comparing its result with expected_correct_result (column names ignored, and
+restricted to the case's answer_columns when it lists them): a
 mismatch means the verifier should flag it. The ground truth is used only for this
 grading step; the verifier itself never sees it.
 
@@ -37,8 +38,8 @@ import sys
 import time
 from pathlib import Path
 
-from db import (BENCHMARK_DIR, check_read_only, connect, load_cases, results_equal, results_match_values,
-                run_query)
+from db import (BENCHMARK_DIR, candidate_answers_question, check_read_only, connect, load_cases,
+                results_equal, run_query)
 from verifier import EXECUTION, STATIC, verify
 
 METHODS = {
@@ -212,8 +213,7 @@ def main() -> int:
                 candidate_correct = False
             else:
                 try:
-                    candidate_correct = results_match_values(run_query(connection, candidate),
-                                                             case["expected_correct_result"])
+                    candidate_correct = candidate_answers_question(run_query(connection, candidate), case)
                 except Exception:  # noqa: BLE001
                     candidate_correct = False
             label = not candidate_correct

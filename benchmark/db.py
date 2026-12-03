@@ -112,6 +112,23 @@ def results_match_values(actual: list[dict], expected: list[dict], digits: int =
     return sorted(map(values, actual), key=repr) == sorted(map(values, expected), key=repr)
 
 
+def candidate_answers_question(actual: list[dict], case: dict, digits: int = 6) -> bool:
+    """Grade externally generated SQL against a case, ignoring column names.
+
+    A candidate is correct if its values match the full trusted result, or, when the case
+    lists `answer_columns`, the trusted result restricted to those columns (so an answer
+    that omits a helper column such as a count is not marked wrong).
+    """
+    expected = case["expected_correct_result"]
+    if results_match_values(actual, expected, digits):
+        return True
+    columns = case.get("answer_columns")
+    if not columns:
+        return False
+    projected = [{c: row[c] for c in columns} for row in expected]
+    return results_match_values(actual, projected, digits)
+
+
 def load_cases() -> list[dict]:
     return [
         json.loads(path.read_text(encoding="utf-8"))

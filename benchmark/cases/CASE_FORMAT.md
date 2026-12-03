@@ -29,3 +29,6 @@ For negative cases, `buggy_sql` holds the harmless variant (the candidate the ve
   - `expected_group_by`: column names the answer must be grouped by (`[]` = a single overall value).
   - `result_type`: `"rate"` when every numeric output must lie in [0, 1].
 - `variant_of`: see above.
+- `answer_columns`: when the trusted result includes helper columns the question does not ask for (e.g. a count next to a percentage), the columns that make up the answer. When grading generated SQL, a result that matches the trusted result restricted to these columns also counts as correct.
+
+Business terms used in questions (revenue, share, percentage) are defined in a comment at the top of `data/schema.sql`, which is shown to the LLM with the schema, so a question has one correct reading.

@@ -16,6 +16,7 @@ human-readable evidence string. A query is flagged if any check fails.
 
 from __future__ import annotations
 
+import re
 from dataclasses import asdict, dataclass, field
 
 import duckdb
@@ -23,6 +24,8 @@ import sqlglot
 from sqlglot import exp
 
 from db import check_read_only, load_schema_metadata, run_query, sql_string
+
+PERCENT_NAME = re.compile(r"pct|percent", re.I)  # column names whose rate is on a 0-100 scale
 
 STATIC = "static"        # query text + schema metadata only
 EXECUTION = "execution"  # requires executing the query or probe queries
@@ -460,10 +463,18 @@ def check_result_sanity(result: list[dict], spec) -> CheckResult:
     if nulls:
         return CheckResult(name, EXECUTION, "fail", f"Result contains NULLs in {sorted(set(nulls))}.")
     if spec.get("result_type") == "rate":
-        bad = [v for row in result for v in row.values()
-               if isinstance(v, (int, float)) and not 0 <= v <= 1]
+        # Only fractional columns hold the rate: integer columns are counts (numerator or
+        # denominator) shown alongside it. A column named as a percentage may use 0-100.
+        bad = []
+        for row in result:
+            for column, value in row.items():
+                if not isinstance(value, float):
+                    continue
+                upper = 100 if PERCENT_NAME.search(column) else 1
+                if not 0 <= value <= upper:
+                    bad.append(f"{column}={value} (expected 0-{upper})")
         if bad:
-            return CheckResult(name, EXECUTION, "fail", f"Rate values outside [0, 1]: {bad}.")
+            return CheckResult(name, EXECUTION, "fail", f"Rate values out of range: {', '.join(bad)}.")
     return CheckResult(name, EXECUTION, "pass", f"{len(result)} row(s), no NULLs.")
 
 

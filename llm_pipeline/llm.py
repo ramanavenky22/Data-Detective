@@ -120,9 +120,19 @@ class LLM:
 def parse_json(text: str) -> dict:
     """Extract a JSON object from model text that may be wrapped in code fences or prose."""
     text = text.strip()
-    fenced = re.search(r"```(?:json)?\s*(.*?)```", text, re.S)
-    if fenced:
-        text = fenced.group(1).strip()
+    # Try fenced blocks first (json-tagged ones before others), then the whole text: a reply
+    # may put a ```sql block before the ```json block that holds the answer.
+    blocks = re.findall(r"```(\w*)\s*(.*?)```", text, re.S)
+    candidates = [body for tag, body in blocks if tag.lower() == "json"]
+    candidates += [body for tag, body in blocks if tag.lower() != "json"]
+    for candidate in candidates + [text]:
+        value = _first_object(candidate.strip())
+        if value is not None:
+            return value
+    raise ValueError(f"No JSON object in model output: {text[:200]!r}")
+
+
+def _first_object(text: str) -> dict | None:
     decoder = json.JSONDecoder()
     index = 0
     while (start := text.find("{", index)) != -1:
@@ -134,4 +144,4 @@ def parse_json(text: str) -> dict:
         if isinstance(value, dict):
             return value  # first complete object; trailing text or extra objects are ignored
         index = start + 1
-    raise ValueError(f"No JSON object in model output: {text[:200]!r}")
+    return None

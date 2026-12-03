@@ -1,3 +1,8 @@
+-- Business definitions (shown to the LLM with the schema):
+-- * revenue = gross item revenue, SUM(order_items.quantity * order_items.unit_price), before discounts.
+-- * order_discounts lists discounts applied to an order; an order can have several.
+-- * a share or rate is a fraction between 0 and 1; a percentage is between 0 and 100.
+
 CREATE TABLE customers (
     customer_id VARCHAR PRIMARY KEY,
     customer_name VARCHAR NOT NULL,
