@@ -26,6 +26,7 @@ from sqlglot import exp
 
 from db import check_read_only, load_schema_metadata, run_query, sql_string
 
+RATE_NAME = re.compile(r"share|rate|ratio|fraction|proportion", re.I)  # column names that hold a rate
 PERCENT_NAME = re.compile(r"pct|percent", re.I)  # column names whose rate is on a 0-100 scale
 
 STATIC = "static"        # query text + schema metadata only
@@ -380,10 +381,21 @@ def _literal_set(node: exp.Expression):
         node, negated = node.this, True
 
     def unwrap(side):
-        for func, transform in _CASE_FUNCTIONS.items():
-            if isinstance(side, func) and isinstance(side.this, exp.Column):
-                return side.this, transform
-        return (side, None) if isinstance(side, exp.Column) else (None, None)
+        # Peel nested wrappers such as LOWER(TRIM(col)); compose their Python equivalents.
+        transforms = []
+        while type(side) in _CASE_FUNCTIONS:
+            transforms.append(_CASE_FUNCTIONS[type(side)])
+            side = side.this
+        if not isinstance(side, exp.Column):
+            return None, None
+        if not transforms:
+            return side, None
+
+        def transform(value, steps=tuple(reversed(transforms))):
+            for step in steps:
+                value = step(value)
+            return value
+        return side, transform
 
     if isinstance(node, (exp.EQ, exp.NEQ)):
         left, right = node.this, node.expression
@@ -584,16 +596,25 @@ def _row_source_selects(select: exp.Select) -> list[exp.Select]:
         with_ = select.args.get("with_") or select.args.get("with")
         for cte in with_.expressions if with_ is not None else []:
             stack.extend(_union_branches(cte.this))
+    seen = set()
     while stack:
         current = stack.pop()
+        if id(current) in seen:
+            continue
+        seen.add(id(current))
         scopes.append(current)
         with_ = current.args.get("with_") or current.args.get("with")
         if with_ is not None:
             for cte in with_.expressions:
                 stack.extend(_union_branches(cte.this))
+        derived = _derived_sources(current)
         for source in _sources(current):
             if isinstance(source, exp.Subquery):
                 stack.extend(_union_branches(source.this))
+            elif isinstance(source, exp.Table) and source.alias_or_name.lower() in derived:
+                # A reference to a CTE defined in an enclosing WITH (e.g. a scalar subquery
+                # SELECT COUNT(*) FROM completed): that CTE defines these rows too.
+                stack.extend(_union_branches(derived[source.alias_or_name.lower()]))
     return scopes
 
 
@@ -609,7 +630,7 @@ def check_grouping(select, spec) -> CheckResult:
         for node in select.find_all(exp.AggFunc)
         if node.find_ancestor(exp.Select) is select
     )
-    if group is None and not has_outer_aggregate:
+    if group is None and not has_outer_aggregate and _from_clause(select) is not None:
         # The outer query only projects rows; the grouping level is set by a CTE or
         # derived table it reads from (e.g. WITH t AS (... GROUP BY segment) SELECT ... FROM t).
         for scope in _row_source_selects(select)[1:]:
@@ -701,9 +722,11 @@ def check_fanout(connection, scopes, with_clause, meta, columns_by_table) -> Che
                 continue
             alias = reverse[table]
             key_expr = "concat_ws('|', " + ", ".join(f"{alias}.{c}" for c in pk) + ")"
+            present = " AND ".join(f"{alias}.{c} IS NOT NULL" for c in pk)
             probe = select.copy()
-            probe.set("expressions", [sqlglot.parse_one("COUNT(*) AS joined_rows"),
-                                      sqlglot.parse_one(f"COUNT(DISTINCT {key_expr}) AS distinct_rows")])
+            probe.set("expressions", [
+                sqlglot.parse_one(f"COUNT(CASE WHEN {present} THEN 1 END) AS joined_rows"),
+                sqlglot.parse_one(f"COUNT(DISTINCT CASE WHEN {present} THEN {key_expr} END) AS distinct_rows")])
             for arg in ("group", "order", "limit", "having", "qualify", "with_", "with"):
                 probe.set(arg, None)
             if with_clause is not None:
@@ -770,10 +793,14 @@ def check_result_sanity(result: list[dict], spec) -> CheckResult:
     if spec.get("result_type") == "rate":
         # Only fractional columns hold the rate: integer columns are counts (numerator or
         # denominator) shown alongside it. A column named as a percentage may use 0-100.
+        # When some columns are named as rates, the others (totals shown next to the rate,
+        # e.g. premium_revenue) are not checked.
+        floats = {k for row in result for k, v in row.items() if isinstance(v, float)}
+        named = {k for k in floats if RATE_NAME.search(k) or PERCENT_NAME.search(k)}
         bad = []
         for row in result:
             for column, value in row.items():
-                if not isinstance(value, float):
+                if not isinstance(value, float) or (named and column not in named):
                     continue
                 upper = 100 if PERCENT_NAME.search(column) else 1
                 if not 0 <= value <= upper:
@@ -921,6 +948,13 @@ def check_units(select, spec) -> CheckResult:
     return CheckResult(name, STATIC, "pass", f"Money outputs are in {wanted}.")
 
 
+def _column_or_max(node: exp.Expression, column: str) -> bool:
+    """`col`, or `MAX(col)` (bounding the maximum bounds every value, e.g. in a HAVING)."""
+    if isinstance(node, exp.Max):
+        node = node.this
+    return isinstance(node, exp.Column) and node.name.lower() == column.lower()
+
+
 def check_as_of(select, spec) -> CheckResult:
     """Time-varying columns must be read as of the question's date, not their current value.
 
@@ -943,7 +977,7 @@ def check_as_of(select, spec) -> CheckResult:
         for comparison in select.find_all(exp.LT, exp.LTE, exp.GT, exp.GTE, exp.EQ, exp.Between):
             sides = [comparison.this] + ([comparison.args["low"], comparison.args["high"]]
                                          if isinstance(comparison, exp.Between) else [comparison.expression])
-            if any(isinstance(s, exp.Column) and s.name.lower() == column.lower() for s in sides) \
+            if any(_column_or_max(s, column) for s in sides) \
                     and any(_date_literal(s) in allowed for s in sides):
                 bounded = True
         if not bounded:
