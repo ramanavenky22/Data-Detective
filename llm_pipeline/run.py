@@ -9,10 +9,13 @@ Modes (the experiment ladder, plus critic ablations):
   critique_given_tools     ablation: the critic may inspect data and run queries
   critique_given_evidence  ablation: the critic is shown the deterministic verifier's check results
   critique_given_plain     ablation: critic prompt without the review checklist
+  verify_repair     rung 5  the deterministic verifier judges the tool_using SQL; if it fails, the model
+                    repairs the query from the failed checks' evidence (up to 2 rounds, re-verified)
 
 Raw records go to outputs/<model>/<mode>/<case_id>.json. Exports in outputs/<model>/:
 
-  candidates_direct.json, candidates_tool_using.json, candidates_self_critique_revised.json
+  candidates_direct.json, candidates_tool_using.json, candidates_self_critique_revised.json,
+  candidates_verify_repair.json
       -> python benchmark/evaluate.py --candidates FILE
   predictions_self_critique.json      (pair with candidates_tool_using.json)
       -> python benchmark/evaluate.py --candidates .../candidates_tool_using.json --predictions FILE
@@ -44,7 +47,7 @@ from db import connect, load_cases  # noqa: E402
 from llm import LLM  # noqa: E402
 from verifier import verify  # noqa: E402
 
-GENERATION_MODES = ("direct", "tool_using", "self_critique")
+GENERATION_MODES = ("direct", "tool_using", "self_critique", "verify_repair")
 CRITIQUE_GIVEN_MODES = ("critique_given", "critique_given_tools", "critique_given_evidence", "critique_given_plain")
 ALL_MODES = GENERATION_MODES + CRITIQUE_GIVEN_MODES
 
@@ -75,7 +78,7 @@ def save_record(model_name: str, mode: str, case_id: str, record: dict) -> None:
     (folder / f"{case_id}.json").write_text(json.dumps(record, indent=2, default=str), encoding="utf-8")
 
 
-def run_one(model, mode: str, case: dict, critic_inputs: dict) -> dict:
+def run_one(model, mode: str, case: dict, critic_inputs: dict, verifier_connection=None) -> dict:
     """Run one mode on one case and return its raw record (including every LLM call)."""
     llm = LLM(model)
     question = case["question"]
@@ -87,6 +90,11 @@ def run_one(model, mode: str, case: dict, critic_inputs: dict) -> dict:
             record["output"] = agent.generate_direct(llm, question)
         elif mode == "tool_using":
             record["output"] = agent.generate_with_tools(llm, question)
+        elif mode == "verify_repair":
+            source = critic_inputs["tool_using"]
+            record["reviewed_sql"] = source["sql"]
+            record["output"] = agent.verify_and_repair(llm, question, source["sql"] or FAILED_SQL,
+                                                       case.get("verification_spec") or {}, verifier_connection)
         elif mode == "self_critique":
             source = critic_inputs["tool_using"]
             context = {k: source[k] for k in ("plan", "trace", "reasoning")}
@@ -147,7 +155,7 @@ def run(model_name: str, modes: list[str], case_filter: set[str] | None, force: 
                 print(f"  {case_id}: cached")
                 continue
             critic_inputs = {}
-            if mode == "self_critique":
+            if mode in ("self_critique", "verify_repair"):
                 source = load_record(model.name, "tool_using", case_id)
                 if not source or source.get("error"):
                     print(f"  {case_id}: skipped (no successful tool_using record to critique)")
@@ -156,7 +164,7 @@ def run(model_name: str, modes: list[str], case_filter: set[str] | None, force: 
             if mode == "critique_given_evidence":
                 verdict = verify(verifier_connection, case["buggy_sql"], case.get("verification_spec"))
                 critic_inputs["evidence"] = verdict.to_dict()["checks"]
-            record = run_one(model, mode, case, critic_inputs)
+            record = run_one(model, mode, case, critic_inputs, verifier_connection)
             save_record(model.name, mode, case_id, record)
             status = "ERROR " + record["error"] if record["error"] else _status(mode, record["output"])
             print(f"  {case_id}: {status} ({record['wall_time_ms'] / 1000:.1f}s, "
@@ -168,6 +176,9 @@ def _status(mode: str, output: dict) -> str:
     if mode in ("direct", "tool_using"):
         execution = output["execution"]
         return f"error: {execution['error'][:80]}" if "error" in execution else f"{execution['row_count']} row(s)"
+    if mode == "verify_repair":
+        return (f"flagged={output['initially_flagged']} -> {output['finally_flagged']} "
+                f"after {output['repair_rounds']} repair(s)")
     return "flagged" if output["flagged"] else "accepted"
 
 
@@ -177,7 +188,7 @@ def export(model_name: str) -> None:
     if not root.exists():
         return
     summary = {}
-    candidates: dict[str, dict] = {"direct": {}, "tool_using": {}, "self_critique_revised": {}}
+    candidates: dict[str, dict] = {"direct": {}, "tool_using": {}, "self_critique_revised": {}, "verify_repair": {}}
     self_critique_predictions: dict[str, bool] = {}
     given_predictions: dict[str, dict] = {}
 
@@ -200,6 +211,8 @@ def export(model_name: str) -> None:
             out, case_id = r["output"], r["case_id"]
             if mode in ("direct", "tool_using"):
                 candidates[mode][case_id] = (out or {}).get("sql") or FAILED_SQL
+            elif mode == "verify_repair":
+                candidates[mode][case_id] = (out or {}).get("final_sql") or FAILED_SQL
             elif mode == "self_critique":
                 if out is None:
                     continue
@@ -224,23 +237,28 @@ def export(model_name: str) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--model", required=True)
-    parser.add_argument("--modes", default="direct,tool_using,self_critique,critique_given",
+    parser.add_argument("--model", required=True,
+                        help="model name, or a comma-separated list run one after another in this process "
+                             "(so a provider rate limit is shared)")
+    parser.add_argument("--modes", default="direct,tool_using,self_critique,verify_repair,critique_given",
                         help=f"comma-separated, from: {', '.join(ALL_MODES)}")
     parser.add_argument("--cases", help="comma-separated case ids (default: all)")
     parser.add_argument("--force", action="store_true", help="re-run cases that already have a saved record")
     parser.add_argument("--export-only", action="store_true", help="only rebuild export files from saved records")
     args = parser.parse_args()
 
+    model_names = [m.strip() for m in args.model.split(",") if m.strip()]
     if args.export_only:
-        export(get_model(args.model).name)
+        for name in model_names:
+            export(get_model(name).name)
         return 0
     modes = [m.strip() for m in args.modes.split(",") if m.strip()]
     bad = [m for m in modes if m not in ALL_MODES]
     if bad:
         raise SystemExit(f"Unknown modes {bad}. Available: {', '.join(ALL_MODES)}")
     case_filter = {c.strip() for c in args.cases.split(",")} if args.cases else None
-    run(args.model, modes, case_filter, args.force)
+    for name in model_names:
+        run(name, modes, case_filter, args.force)
     return 0
 
 

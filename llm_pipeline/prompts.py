@@ -216,3 +216,24 @@ def critic_messages(question: str, schema: str, sql: str, execution: dict, *, st
         parts.append("Review your own analysis above as a strict reviewer.")
     messages.append({"role": "user", "content": "\n\n".join(parts)})
     return messages
+
+
+# --- Repair from verifier evidence (hybrid) ------------------------------------------------
+
+REPAIR_SYSTEM = f"""{ANALYST_ROLE} An automated verifier ran your query against the database and some of
+its checks failed. Each failed check states what it found in the data or the query.
+
+Fix the query so it answers the question exactly. Address every failed check unless you are sure
+it does not apply to this question; if so, say why in the explanation and keep the query.
+
+Respond with a JSON object:
+{{"explanation": "<what was wrong and what you changed>", "sql": "<one corrected DuckDB SELECT statement>"}}"""
+
+
+def repair_messages(question: str, schema: str, sql: str, execution: dict, failed_checks: list[dict]) -> list[dict]:
+    evidence = "\n".join(f"- {c['name']}: {c['evidence']}" for c in failed_checks)
+    return [
+        {"role": "system", "content": REPAIR_SYSTEM},
+        {"role": "user", "content": (f"Schema:\n{schema}\n\nQuestion: {question}\n\nYour query:\n{sql}\n\n"
+                                     f"Result:\n{format_result(execution)}\n\nFailed verifier checks:\n{evidence}")},
+    ]

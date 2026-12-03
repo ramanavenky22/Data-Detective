@@ -157,3 +157,36 @@ def critique(llm: LLM, question: str, sql: str, *, style: str = "checklist", wit
     if result["revised_sql"]:
         result["revised_execution"] = execute(read_only_connection(), result["revised_sql"])
     return result
+
+
+MAX_REPAIR_ROUNDS = 2
+
+
+def verify_and_repair(llm: LLM, question: str, sql: str, spec: dict, verifier_connection) -> dict:
+    """Hybrid: the deterministic verifier judges the query; if it fails, the model repairs it
+    from the failed checks' evidence, and the repaired query is verified again.
+
+    The verifier sees only the query and the question's verification_spec, never ground truth.
+    """
+    from verifier import verify  # benchmark/ is on sys.path when run from run.py
+
+    rounds = []
+    current = sql
+    for round_no in range(MAX_REPAIR_ROUNDS + 1):
+        verdict = verify(verifier_connection, current, spec)
+        failed = [c for c in verdict.to_dict()["checks"] if c["status"] == "fail"]
+        rounds.append({"round": round_no, "sql": current, "flagged": verdict.flagged, "failed_checks": failed})
+        if not verdict.flagged or round_no == MAX_REPAIR_ROUNDS:
+            break
+        execution = execute(read_only_connection(), current)
+        reply = llm.chat("repair", prompts.repair_messages(question, schema_text(), current, execution, failed),
+                         json_mode=True)
+        output = parse_json(reply["content"])
+        rounds[-1]["explanation"] = output.get("explanation", "")
+        revised = str(output.get("sql") or "").strip()
+        if not revised or revised == current:
+            break
+        current = revised
+    return {"initial_sql": sql, "final_sql": current, "initially_flagged": rounds[0]["flagged"],
+            "finally_flagged": rounds[-1]["flagged"], "repair_rounds": len(rounds) - 1, "rounds": rounds,
+            "execution": execute(read_only_connection(), current)}
