@@ -220,22 +220,58 @@ def _row_restrictions(select: exp.Select):
             yield from _conjuncts(join.args["on"])
 
 
-def _literal_set(node: exp.Expression) -> tuple[exp.Column, set[str], bool] | None:
-    """Classify one condition as (column, literals, negated) for col = / <> / IN / NOT IN literals."""
+_CASE_FUNCTIONS = {exp.Lower: str.lower, exp.Upper: str.upper, exp.Trim: str.strip}
+
+
+def _literal_set(node: exp.Expression):
+    """Classify one condition on literals: col = / <> / IN / NOT IN, optionally on LOWER/UPPER/TRIM(col).
+
+    Returns (column, literals, negated, transform) or None. transform is the Python
+    equivalent of the wrapping function (None for a bare column).
+    """
     negated = False
     if isinstance(node, exp.Not):
         node, negated = node.this, True
+
+    def unwrap(side):
+        for func, transform in _CASE_FUNCTIONS.items():
+            if isinstance(side, func) and isinstance(side.this, exp.Column):
+                return side.this, transform
+        return (side, None) if isinstance(side, exp.Column) else (None, None)
+
     if isinstance(node, (exp.EQ, exp.NEQ)):
         left, right = node.this, node.expression
-        if isinstance(right, exp.Column):
+        if _string_literal(left) is not None:
             left, right = right, left
+        column, transform = unwrap(left)
         literal = _string_literal(right)
-        if isinstance(left, exp.Column) and literal is not None:
-            return left, {literal}, negated != isinstance(node, exp.NEQ)
-    if isinstance(node, exp.In) and isinstance(node.this, exp.Column) and not node.args.get("query"):
+        if column is not None and literal is not None:
+            return column, {literal}, negated != isinstance(node, exp.NEQ), transform
+    if isinstance(node, exp.In) and not node.args.get("query"):
+        column, transform = unwrap(node.this)
         literals = [_string_literal(item) for item in node.expressions]
-        if literals and all(lit is not None for lit in literals):
-            return node.this, set(literals), negated
+        if column is not None and literals and all(lit is not None for lit in literals):
+            return column, set(literals), negated, transform
+    return None
+
+
+def _semi_join_select(node: exp.Expression) -> exp.Select | None:
+    """The subquery of `key IN (SELECT ...)` or a correlated `EXISTS (SELECT ...)`, else None.
+
+    Both keep only the outer rows that have a match, so the subquery's own filters restrict
+    them. An uncorrelated EXISTS is true or false for every row alike, so it restricts nothing.
+    """
+    if isinstance(node, exp.In) and isinstance(node.args.get("query"), exp.Subquery):
+        inner = node.args["query"].this
+        return inner if isinstance(inner, exp.Select) else None
+    if isinstance(node, exp.Exists) and isinstance(node.this, exp.Select):
+        inner = node.this
+        local = set()
+        for scope in [inner] + [j for j in inner.find_all(exp.Select) if j is not inner]:
+            for table in scope.find_all(exp.Table):
+                local.update({table.name.lower(), table.alias_or_name.lower()})
+        correlated = any(col.table and col.table.lower() not in local for col in inner.find_all(exp.Column))
+        return inner if correlated else None
     return None
 
 
@@ -243,10 +279,11 @@ def check_required_filters(scopes, spec, columns_by_table, connection=None) -> C
     """The rows being aggregated must be restricted to the population the question states.
 
     A restriction counts only if it is a top-level AND condition of a WHERE or inner-join ON
-    in a row-defining scope; EXISTS / IN subqueries, CASE and OR branches do not restrict the
-    rows. `col = 'v'` and `col IN ('v')` always count. With a connection, an exclusion such as
-    `col <> 'x'` or `col NOT IN (...)` also counts when it leaves exactly {'v'} among the
-    column's stored values (this reads the data, so the static-only ablation omits it).
+    in a row-defining scope, or inside the subquery of a semi-join condition (`key IN
+    (SELECT ...)`, correlated EXISTS). Uncorrelated EXISTS, CASE and OR branches do not
+    restrict the rows. `col = 'v'` and `col IN ('v')` always count. With a connection, the
+    check also reads the column's stored values, so `col <> 'x'`, `col NOT IN (...)` and
+    `LOWER(col) = 'v'` count when they leave exactly {'v'}; the static-only ablation omits this.
     """
     name = "required_filters"
     required = spec.get("required_filters") or []
@@ -254,9 +291,10 @@ def check_required_filters(scopes, spec, columns_by_table, connection=None) -> C
         return CheckResult(name, STATIC, "skip", "Question states no population filter.")
 
     domains: dict[tuple[str, str], set[str]] = {}
+    schema_tables = set(columns_by_table)
 
-    def allowed_values(col, literals, negated, aliases) -> set[str] | None:
-        if not negated:
+    def allowed_values(col, literals, negated, transform, aliases) -> set[str] | None:
+        if not negated and transform is None:
             return literals
         if connection is None:
             return None
@@ -267,21 +305,30 @@ def check_required_filters(scopes, spec, columns_by_table, connection=None) -> C
         if key not in domains:
             domains[key] = {r[0] for r in connection.execute(
                 f"SELECT DISTINCT {col.name} FROM {table} WHERE {col.name} IS NOT NULL").fetchall()}
-        return domains[key] - literals
+        transform = transform or (lambda v: v)
+        return {v for v in domains[key] if (transform(str(v)) in literals) != negated}
 
-    satisfied, via_exclusion = set(), []
-    for select, aliases in scopes:
+    satisfied, notes = set(), []
+
+    def visit(select, aliases, depth=0):
         for condition in _row_restrictions(select):
+            inner = _semi_join_select(condition)
+            if inner is not None and depth < 3:
+                visit(inner, _alias_map(inner, schema_tables), depth + 1)
+                continue
             parsed = _literal_set(condition)
             if parsed is None:
                 continue
-            col, literals, negated = parsed
-            allowed = allowed_values(col, literals, negated, aliases)
+            col, literals, negated, transform = parsed
+            allowed = allowed_values(col, literals, negated, transform, aliases)
             for r in required:
                 if col.name.lower() == r["column"].lower() and allowed == {r["value"]}:
                     satisfied.add((r["column"].lower(), r["value"]))
-                    if negated:
-                        via_exclusion.append(f"{condition.sql()} leaves only '{r['value']}' in the data")
+                    if negated or transform:
+                        notes.append(f"{condition.sql()} leaves only '{r['value']}' in the data")
+
+    for select, aliases in scopes:
+        visit(select, aliases)
     missing = [f"{r['column']} = '{r['value']}'" for r in required
                if (r["column"].lower(), r["value"]) not in satisfied]
     if missing:
@@ -290,7 +337,7 @@ def check_required_filters(scopes, spec, columns_by_table, connection=None) -> C
             "Question restricts the population to " + ", ".join(missing)
             + " but no WHERE or join condition restricting the aggregated rows enforces it.",
         )
-    note = f" ({'; '.join(via_exclusion)})" if via_exclusion else ""
+    note = f" ({'; '.join(notes)})" if notes else ""
     return CheckResult(name, STATIC, "pass", "All question filters restrict the aggregated rows." + note)
 
 

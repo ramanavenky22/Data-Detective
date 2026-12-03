@@ -58,3 +58,23 @@ def test_group_by_all_is_resolved(connection):
 def test_group_by_all_with_extra_column_is_a_grouping_mistake(connection):
     sql = f"SELECT c.segment, c.region, {REVENUE} AS revenue " + BY_SEGMENT + " WHERE o.status = 'completed' GROUP BY ALL"
     assert "grouping" in flagged_by(connection, sql)
+
+
+def test_in_subquery_semi_join_counts(connection):
+    sql = ("SELECT SUM(unit_price * quantity) AS revenue FROM order_items "
+           "WHERE order_id IN (SELECT order_id FROM orders WHERE status = 'completed')")
+    verdict = verify(connection, sql, {"required_filters": SEGMENT_SPEC["required_filters"], "expected_group_by": []})
+    assert failed_checks(verdict) == []
+
+
+def test_correlated_exists_counts(connection):
+    sql = ("SELECT SUM(oi.unit_price * oi.quantity) AS revenue FROM order_items oi "
+           "WHERE EXISTS (SELECT 1 FROM orders o WHERE o.order_id = oi.order_id AND o.status = 'completed')")
+    verdict = verify(connection, sql, {"required_filters": SEGMENT_SPEC["required_filters"], "expected_group_by": []})
+    assert failed_checks(verdict) == []
+
+
+def test_lower_of_column_counts_with_data_but_not_in_static_ablation(connection):
+    sql = SELECT + BY_SEGMENT + " WHERE LOWER(o.status) = 'completed'" + GROUP
+    assert flagged_by(connection, sql) == []
+    assert "required_filters" in flagged_by(connection, sql, kinds=(STATIC,))
