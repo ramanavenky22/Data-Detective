@@ -58,12 +58,17 @@ def _nim(name: str, model_id: str, open_source: bool) -> ModelConfig:
 
 # The three models of the main comparison. All three answered JSON-mode and tool-call smoke
 # tests on NIM (gemma-3 returned 404; glm-5.3-flash and kimi-k3.1-pro were overloaded).
-COMPARISON_MODELS = ("nim-mistral-large-4", "nim-nemotron-lightning-30b", "nim-laguna-xs")
+# Mistral Large 4 was dropped mid-run: nearly every NIM request to it timed out at 180 s.
+COMPARISON_MODELS = ("nim-step-5", "nim-nemotron-lightning-30b", "nim-laguna-xs")
 
 MODELS = {
     m.name: m
     for m in (
-        _nim("nim-mistral-large-4", "mistralai/mistral-large-4-1t-a52b", open_source=True),   # large, general
+        # Large general model from a different family than Nemotron. Preview release; weight
+        # licence not verified, so not counted as open-source.
+        _nim("nim-step-5", "stepfun-ai/step-5-preview", open_source=False),
+        # Kept for reference; too slow on NIM to complete a run (see COMPARISON_MODELS).
+        _nim("nim-mistral-large-4", "mistralai/mistral-large-4-1t-a52b", open_source=True),
         _nim("nim-nemotron-lightning-30b", "nvidia/nemotron-3.5-lightning-30b-a3b", open_source=True),  # mid MoE
         # Small code-focused model. Weight licence not verified, so not counted as open-source.
         _nim("nim-laguna-xs", "poolside/laguna-xs-2.1", open_source=False),
