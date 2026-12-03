@@ -215,7 +215,12 @@ def analyze(llm: LLM, question: str, *, history: list[dict] | None = None, max_r
     emit({"type": "plan", "plan": plan})
 
     current_round = {"index": 0}
-    toolbox = ToolBox(on_call=lambda entry: emit({"type": "tool_call", "round": current_round["index"], **entry}))
+
+    def on_tool_call(entry: dict) -> None:
+        entry["round"] = current_round["index"]  # kept in the saved trace too
+        emit({"type": "tool_call", **entry})
+
+    toolbox = ToolBox(on_call=on_tool_call)
     messages = prompts.executor_messages(question, schema, plan, history)
     verifier_connection = read_only_connection()
     rounds = []
