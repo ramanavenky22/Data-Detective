@@ -106,11 +106,18 @@ def _string_literal(node: exp.Expression) -> str | None:
     return node.this if isinstance(node, exp.Literal) and node.is_string else None
 
 
-def _equality_filters(where: exp.Expression | None):
-    """Yield (column, literal) pairs for `col = 'x'` and `col IN ('x', ...)` predicates."""
+def _equality_filters(where: exp.Expression | None, include_subqueries: bool = True):
+    """Yield (column, literal) pairs for `col = 'x'` and `col IN ('x', ...)` predicates.
+
+    With include_subqueries=False, predicates inside a nested SELECT (EXISTS, IN (SELECT ...),
+    scalar subqueries) are skipped: they do not filter the rows of the enclosing query.
+    """
     if where is None:
         return
+    owner = where.find_ancestor(exp.Select)
     for node in where.find_all(exp.EQ, exp.In):
+        if not include_subqueries and node.find_ancestor(exp.Select) is not owner:
+            continue
         if isinstance(node, exp.EQ):
             left, right = node.this, node.expression
             if isinstance(right, exp.Column):
@@ -128,17 +135,31 @@ def _equality_filters(where: exp.Expression | None):
 # --------------------------------------------------------------------------- checks
 
 
-def check_join_keys(select, aliases, meta, columns_by_table) -> CheckResult:
-    """Every equi-join predicate should follow a declared FK -> PK relationship."""
+def check_join_keys(scopes, meta, columns_by_table) -> CheckResult:
+    """Every equi-join predicate, in the outer query, CTEs and FROM subqueries, should follow
+    a declared FK -> PK relationship."""
     name = "join_keys"
     fk_pairs = set()
     for child, ccol, parent, pcol in meta["foreign_keys"]:
         fk_pairs.add(((child, ccol), (parent, pcol)))
         fk_pairs.add(((parent, pcol), (child, ccol)))
-    joins = select.args.get("joins") or []
-    if not joins:
+    if not any(scope.args.get("joins") for scope, _ in scopes):
         return CheckResult(name, STATIC, "skip", "Query has no joins.")
 
+    problems, checked = [], 0
+    for scope, aliases in scopes:
+        scope_problems, scope_checked = _join_key_problems(scope, aliases, fk_pairs, columns_by_table)
+        problems += scope_problems
+        checked += scope_checked
+    if problems:
+        return CheckResult(name, STATIC, "fail", "; ".join(problems))
+    if not checked:
+        return CheckResult(name, STATIC, "skip", "No resolvable equi-join predicates.")
+    return CheckResult(name, STATIC, "pass", f"{checked} join predicate(s) follow declared foreign keys.")
+
+
+def _join_key_problems(select, aliases, fk_pairs, columns_by_table) -> tuple[list[str], int]:
+    joins = select.args.get("joins") or []
     problems, checked = [], 0
     seen_tables = [aliases.get(_from_clause(select).this.name.lower())] if _from_clause(select) else []
     for join in joins:
@@ -170,12 +191,7 @@ def check_join_keys(select, aliases, meta, columns_by_table) -> CheckResult:
                     )
         if right_table:
             seen_tables.append(right_table)
-
-    if problems:
-        return CheckResult(name, STATIC, "fail", "; ".join(problems))
-    if not checked:
-        return CheckResult(name, STATIC, "skip", "No resolvable equi-join predicates.")
-    return CheckResult(name, STATIC, "pass", f"{checked} join predicate(s) follow declared foreign keys.")
+    return problems, checked
 
 
 def check_required_filters(select, spec, aliases, columns_by_table) -> CheckResult:
@@ -263,79 +279,90 @@ def check_grouping(select, spec) -> CheckResult:
     return CheckResult(name, STATIC, "pass", f"Groups by {sorted(actual) or 'nothing'} as asked.")
 
 
-def check_fanout(connection, select, aliases, meta, columns_by_table) -> CheckResult:
-    """Aggregated measures must not be duplicated by joins (joined rows vs distinct source keys)."""
-    name = "join_fanout"
-    measure_tables = set()
-    for agg in select.find_all(exp.Sum, exp.Avg):
-        for col in agg.find_all(exp.Column):
-            table = _resolve(col, aliases, columns_by_table)
-            if table:
-                measure_tables.add(table)
-    if not measure_tables or not select.args.get("joins"):
-        return CheckResult(name, EXECUTION, "skip", "No SUM/AVG over joined base tables.")
+def check_fanout(connection, scopes, with_clause, meta, columns_by_table) -> CheckResult:
+    """Aggregated measures must not be duplicated by joins (joined rows vs distinct source keys).
 
-    reverse = {}
-    for alias, table in aliases.items():
-        if alias != table or table not in reverse:
-            reverse[table] = alias
-    problems, evidence = [], []
-    for table in sorted(measure_tables):
-        pk = meta["primary_keys"].get(table)
-        if not pk:
+    Runs in every row-defining scope (outer query, CTEs, FROM subqueries). The probe for a
+    scope keeps the query's WITH clause so a scope that reads another CTE still runs.
+    """
+    name = "join_fanout"
+    problems, evidence, skipped = [], [], []
+    for select, aliases in scopes:
+        if not select.args.get("joins"):
             continue
-        alias = reverse[table]
-        key_expr = "concat_ws('|', " + ", ".join(f"{alias}.{c}" for c in pk) + ")"
-        probe = select.copy()
-        probe.set("expressions", [sqlglot.parse_one(f"COUNT(*) AS joined_rows"),
-                                  sqlglot.parse_one(f"COUNT(DISTINCT {key_expr}) AS distinct_rows")])
-        for arg in ("group", "order", "limit", "having", "qualify"):
-            probe.set(arg, None)
-        probe_sql = probe.sql(dialect="duckdb")
-        try:
-            row = run_query(connection, probe_sql)[0]
-        except duckdb.Error as error:
-            return CheckResult(name, EXECUTION, "skip", f"Probe query failed: {error}")
-        joined, distinct = row["joined_rows"], row["distinct_rows"]
-        if joined > distinct:
-            problems.append(
-                f"{table} rows are duplicated by the joins: {joined} joined rows for {distinct} distinct "
-                f"{table} rows (x{joined / distinct:.2f}), so SUM/AVG over {table} is inflated"
-            )
-        else:
-            evidence.append(f"{table}: {joined} joined rows = {distinct} distinct rows")
+        measure_tables = set()
+        for agg in select.find_all(exp.Sum, exp.Avg):
+            if agg.find_ancestor(exp.Select) is not select:
+                continue  # belongs to a nested query, which is its own scope
+            for col in agg.find_all(exp.Column):
+                table = _resolve(col, aliases, columns_by_table)
+                if table:
+                    measure_tables.add(table)
+        reverse = {}
+        for alias, table in aliases.items():
+            if alias != table or table not in reverse:
+                reverse[table] = alias
+        for table in sorted(measure_tables):
+            pk = meta["primary_keys"].get(table)
+            if not pk:
+                continue
+            alias = reverse[table]
+            key_expr = "concat_ws('|', " + ", ".join(f"{alias}.{c}" for c in pk) + ")"
+            probe = select.copy()
+            probe.set("expressions", [sqlglot.parse_one("COUNT(*) AS joined_rows"),
+                                      sqlglot.parse_one(f"COUNT(DISTINCT {key_expr}) AS distinct_rows")])
+            for arg in ("group", "order", "limit", "having", "qualify", "with_", "with"):
+                probe.set(arg, None)
+            if with_clause is not None:
+                probe.set("with_", with_clause.copy())
+            try:
+                row = run_query(connection, probe.sql(dialect="duckdb"))[0]
+            except duckdb.Error as error:
+                skipped.append(f"probe for {table} failed: {str(error).splitlines()[0]}")
+                continue
+            joined, distinct = row["joined_rows"], row["distinct_rows"]
+            if distinct and joined > distinct:
+                problems.append(
+                    f"{table} rows are duplicated by the joins: {joined} joined rows for {distinct} distinct "
+                    f"{table} rows (x{joined / distinct:.2f}), so SUM/AVG over {table} is inflated"
+                )
+            else:
+                evidence.append(f"{table}: {joined} joined rows = {distinct} distinct rows")
     if problems:
         return CheckResult(name, EXECUTION, "fail", "; ".join(problems))
-    if not evidence:
-        return CheckResult(name, EXECUTION, "skip", "Measure tables have no primary key.")
-    return CheckResult(name, EXECUTION, "pass", "; ".join(evidence))
+    if evidence:
+        return CheckResult(name, EXECUTION, "pass", "; ".join(evidence))
+    if skipped:
+        return CheckResult(name, EXECUTION, "skip", "; ".join(skipped))
+    return CheckResult(name, EXECUTION, "skip", "No SUM/AVG over joined base tables.")
 
 
-def check_filter_domain(connection, select, aliases, columns_by_table) -> CheckResult:
-    """Every string literal used in a WHERE equality must exist in that column's data."""
+def check_filter_domain(connection, scopes, columns_by_table) -> CheckResult:
+    """Every string literal in a WHERE or JOIN ON equality must exist in that column's data."""
     name = "filter_literal_domain"
-    where = select.args.get("where")
-    pairs = list(_equality_filters(where.this if where else None))
-    if not pairs:
-        return CheckResult(name, EXECUTION, "skip", "No string equality filters.")
-    problems, ok = [], 0
-    for col, literal in pairs:
-        table = _resolve(col, aliases, columns_by_table)
-        if table is None:
-            continue
-        count = connection.execute(
-            f"SELECT COUNT(*) FROM {table} WHERE {col.name} = {sql_string(literal)}"
-        ).fetchone()[0]
-        if count == 0:
-            values = [r[0] for r in connection.execute(
-                f"SELECT DISTINCT {col.name} FROM {table} ORDER BY 1 LIMIT 10").fetchall()]
-            problems.append(f"{table}.{col.name} = '{literal}' matches 0 rows (existing values: {values})")
-        else:
-            ok += 1
+    problems, ok, seen = [], 0, set()
+    for select, aliases in scopes:
+        conditions = [select.args["where"].this] if select.args.get("where") else []
+        conditions += [j.args["on"] for j in select.args.get("joins") or [] if j.args.get("on") is not None]
+        for condition in conditions:
+            for col, literal in _equality_filters(condition, include_subqueries=False):
+                table = _resolve(col, aliases, columns_by_table)
+                if table is None or (table, col.name.lower(), literal) in seen:
+                    continue
+                seen.add((table, col.name.lower(), literal))
+                count = connection.execute(
+                    f"SELECT COUNT(*) FROM {table} WHERE {col.name} = {sql_string(literal)}"
+                ).fetchone()[0]
+                if count == 0:
+                    values = [r[0] for r in connection.execute(
+                        f"SELECT DISTINCT {col.name} FROM {table} ORDER BY 1 LIMIT 10").fetchall()]
+                    problems.append(f"{table}.{col.name} = '{literal}' matches 0 rows (existing values: {values})")
+                else:
+                    ok += 1
     if problems:
         return CheckResult(name, EXECUTION, "fail", "; ".join(problems))
     if not ok:
-        return CheckResult(name, EXECUTION, "skip", "No resolvable filter columns.")
+        return CheckResult(name, EXECUTION, "skip", "No resolvable string equality filters.")
     return CheckResult(name, EXECUTION, "pass", f"{ok} filter literal(s) match existing data.")
 
 
@@ -385,14 +412,19 @@ def verify(connection: duckdb.DuckDBPyConnection, sql: str, spec: dict | None = 
     select = _outer_select(tree) if tree is not None else None
 
     if select is not None:
-        aliases = _alias_map(select, set(meta["primary_keys"]))
+        schema_tables = set(meta["primary_keys"])
+        aliases = _alias_map(select, schema_tables)
+        # Every SELECT that defines rows (outer query, CTEs, FROM/JOIN subqueries), each with
+        # its own alias map: LLM-written SQL often puts the joins inside a CTE.
+        scopes = [(scope, _alias_map(scope, schema_tables)) for scope in _row_source_selects(select)]
+        with_clause = select.args.get("with_") or select.args.get("with")
         if STATIC in kinds:
-            checks.append(check_join_keys(select, aliases, meta, columns_by_table))
+            checks.append(check_join_keys(scopes, meta, columns_by_table))
             checks.append(check_required_filters(select, spec, aliases, columns_by_table))
             checks.append(check_grouping(select, spec))
         if EXECUTION in kinds:
-            checks.append(check_fanout(connection, select, aliases, meta, columns_by_table))
-            checks.append(check_filter_domain(connection, select, aliases, columns_by_table))
+            checks.append(check_fanout(connection, scopes, with_clause, meta, columns_by_table))
+            checks.append(check_filter_domain(connection, scopes, columns_by_table))
     if EXECUTION in kinds:
         checks.append(check_result_sanity(result, spec))
 
