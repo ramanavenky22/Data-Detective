@@ -84,3 +84,35 @@ def test_parse_json_finds_the_answer_object(reply):
 def test_parse_json_raises_when_there_is_no_object():
     with pytest.raises(ValueError):
         parse_json("```sql\nSELECT 1\n```")
+
+
+GRADE_CASE = {"expected_correct_result": [{"segment": "Premium", "share": 0.6666666666666666},
+                                          {"segment": "Standard", "share": 0.3333333333333333}]}
+
+
+def test_extra_helper_columns_do_not_make_an_answer_wrong():
+    actual = [{"segment": "Premium", "orders": 2, "s": 0.6666666666666666},
+              {"segment": "Standard", "orders": 1, "s": 0.3333333333333333}]
+    assert candidate_answers_question(actual, GRADE_CASE)
+
+
+def test_rounded_answer_is_correct():
+    actual = [{"segment": "Standard", "share": 0.3333}, {"segment": "Premium", "share": 0.6667}]
+    assert candidate_answers_question(actual, GRADE_CASE)
+
+
+def test_wrong_value_is_still_wrong_with_extra_columns():
+    actual = [{"segment": "Premium", "orders": 2, "share": 0.6},
+              {"segment": "Standard", "orders": 1, "share": 0.4}]
+    assert not candidate_answers_question(actual, GRADE_CASE)
+
+
+def test_rounding_coarser_than_two_decimals_is_wrong():
+    case = {"expected_correct_result": [{"avg": 2.4}]}
+    assert not candidate_answers_question([{"avg": 2}], case)
+    assert candidate_answers_question([{"avg": 2.40}], case)
+
+
+def test_missing_rows_are_wrong():
+    actual = [{"segment": "Premium", "share": 0.6666666666666666}]
+    assert not candidate_answers_question(actual, GRADE_CASE)

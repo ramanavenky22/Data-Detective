@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import itertools
 import json
 import math
 import re
@@ -113,21 +114,75 @@ def results_match_values(actual: list[dict], expected: list[dict], digits: int =
     return sorted(map(values, actual), key=repr) == sorted(map(values, expected), key=repr)
 
 
-def candidate_answers_question(actual: list[dict], case: dict, digits: int = 6) -> bool:
-    """Grade externally generated SQL against a case, ignoring column names.
+def _decimals(value: float) -> int:
+    text = repr(float(value))
+    if "e" in text or "." not in text:
+        return 0 if "e" not in text else 6
+    return len(text.split(".")[1].rstrip("0"))
 
-    A candidate is correct if its values match the full trusted result, or, when the case
-    lists `answer_columns`, the trusted result restricted to those columns (so an answer
-    that omits a helper column such as a count is not marked wrong).
+
+def _values_agree(a, b) -> bool:
+    """Equal, with numbers compared at the precision of the less precise one (2 to 6 decimals),
+    so a candidate that rounds 66.666... to 66.67 or 0.6667 still agrees."""
+    if a is None or b is None:
+        return a is None and b is None
+    numeric = (int, float)
+    if isinstance(a, numeric) and isinstance(b, numeric) and not isinstance(a, bool) and not isinstance(b, bool):
+        if isinstance(a, float) and math.isnan(a) or isinstance(b, float) and math.isnan(b):
+            return False
+        digits = max(2, min(_decimals(a), _decimals(b), 6))
+        return round(float(a), digits) == round(float(b), digits)
+    return str(a) == str(b)
+
+
+def _rows_agree(actual: list[tuple], expected: list[tuple]) -> bool:
+    """Same number of rows and a one-to-one pairing of agreeing rows (row order ignored)."""
+    if len(actual) != len(expected):
+        return False
+    unused = list(range(len(actual)))
+    for row in expected:
+        match = next((i for i in unused if all(_values_agree(a, e) for a, e in zip(actual[i], row))), None)
+        if match is None:
+            return False
+        unused.remove(match)
+    return True
+
+
+def _contains_result(actual: list[dict], expected: list[dict]) -> bool:
+    """True if some choice of the candidate's columns, one per expected column, reproduces the
+    expected rows. Column names are ignored and extra candidate columns are allowed."""
+    if len(actual) != len(expected):
+        return False
+    if not expected:
+        return True
+    exp_cols = list(expected[0])
+    act_cols = list(actual[0]) if actual else []
+    if len(act_cols) < len(exp_cols):
+        return False
+    exp_rows = [tuple(r[c] for c in exp_cols) for r in expected]
+    for columns in itertools.permutations(act_cols, len(exp_cols)):
+        if _rows_agree([tuple(r[c] for c in columns) for r in actual], exp_rows):
+            return True
+    return False
+
+
+def candidate_answers_question(actual: list[dict], case: dict, digits: int = 6) -> bool:
+    """Grade externally generated SQL against a case.
+
+    Column names are ignored, extra columns in the candidate (e.g. a count shown next to the
+    revenue asked for) are allowed, and numbers agree at the precision of the less precise
+    value, at least 2 decimals. When the case lists `answer_columns`, the trusted result
+    restricted to those columns is also accepted, so a candidate may omit helper columns.
+    `digits` is kept for compatibility and unused.
     """
     expected = case["expected_correct_result"]
-    if results_match_values(actual, expected, digits):
+    if _contains_result(actual, expected):
         return True
     columns = case.get("answer_columns")
     if not columns:
         return False
     projected = [{c: row[c] for c in columns} for row in expected]
-    return results_match_values(actual, projected, digits)
+    return _contains_result(actual, projected)
 
 
 def load_cases() -> list[dict]:
