@@ -4,19 +4,21 @@ This directory contains the Data Detective benchmark, a deterministic verifier, 
 
 ## Dataset
 
-The dataset has five related tables:
+The dataset has seven related tables:
 
 - `customers`: customer identity, segment, and region.
 - `products`: product identity and category.
 - `orders`: customer orders, status, and sales channel.
 - `order_discounts`: order-level discounts, with multiple discount rows allowed per order.
 - `order_items`: products, quantities, and prices within each order.
+- `shipments`: one or more shipments per order, with carrier, ship and delivery dates (NULL while in transit) and cost in cents.
+- `customer_profiles`: signup channel, age and newsletter flag; unrecorded values are NULL.
 
-The data intentionally includes multiple orders for the same customer, an order with two discount rows, and one cancelled order. These make it possible to build wrong-join, duplicate-aggregation, filter, and denominator errors without a large dataset.
+The data intentionally includes multiple orders for the same customer, an order with two discount rows, and one cancelled order. These make it possible to build wrong-join, duplicate-aggregation, filter, and denominator errors without a large dataset. The two later tables add a split shipment, in-transit NULLs, a cents column and unrecorded profile values, for missing-value, unit, temporal-leakage and averaging-grain errors. They were added without changing any existing row, so the original answers are unchanged. A comment at the top of `schema.sql` defines revenue, share, units and NULL meanings; it is shown to the LLM with the schema.
 
 ## Benchmark Cases
 
-There are 22 cases: 12 positives (`case_001`–`case_015`), each with one controlled error, and 10 negative controls (`case_006`–`case_008`, `case_101`–`case_107`). Each negative control is a harmless rewrite of one of the positive questions and should not be flagged. Expected results were worked out by hand from the CSVs, and the validator checks them against DuckDB. The case format is described in [cases/CASE_FORMAT.md](cases/CASE_FORMAT.md).
+There are 55 cases in two splits. **v1** (22 cases): 12 positives (`case_001`–`case_015`), each with one controlled error, and 10 negative controls (`case_006`–`case_008`, `case_101`–`case_107`). **v2** (33 cases, `"split": "v2"`): 20 positives (`case_016`–`case_035`) and 13 negative controls (`case_108`–`case_120`), written by `make_v2_cases.py`, which refuses to write a case whose hand-worked answer disagrees with DuckDB. v2 adds missing values, unit mismatch, temporal leakage, date boundaries and averaging grain, plus new instances of the v1 categories. Each negative control is a harmless rewrite of one of the positive questions and should not be flagged. Expected results were worked out by hand from the CSVs, and the validator checks them against DuckDB. The case format is described in [cases/CASE_FORMAT.md](cases/CASE_FORMAT.md).
 
 | Case | Error type | Bug |
 |---|---|---|
@@ -65,6 +67,14 @@ The candidate SQL can come from two places:
 | `join_fanout` | execution (probe query) | Joins that duplicate rows of a table under `SUM`/`AVG` (joined rows > distinct PKs) |
 | `filter_literal_domain` | execution | A string literal in a `WHERE` or `JOIN ON` equality that matches 0 rows in its column |
 | `result_sanity` | execution | Empty result, NULLs, or a rate outside [0, 1]. Only fractional columns are checked (integer columns are counts); a column named `pct`/`percent` may use 0–100 |
+| `null_comparison` | static | `col = NULL` / `col <> NULL`, which is never true |
+| `missing_values` | static | Spec `missing_values`: NULLs the question excludes are filled in (`COALESCE`, `CASE WHEN col IS NULL`) or counted by a `COUNT(*)` without `col IS NOT NULL` |
+| `units` | static | Spec `output_unit`: money output in the wrong unit, or cents added to dollars (`*_cents` columns are cents) |
+| `as_of` | static | Spec `as_of`: a time-varying column (e.g. `delivered_date`) read without comparing it to the as-of date, i.e. temporal leakage |
+| `date_range` | execution | Spec `date_range`: runs the query's own date conditions on the stored dates and compares the dates kept with the question's inclusive range |
+| `average_grain` | execution | Spec `average_over`: an `AVG` or `SUM/COUNT(*)` over more rows than distinct entity keys (e.g. per line instead of per order) |
+
+`required_filters` also checks aggregating scalar subqueries in the `SELECT` list, the usual place for a denominator such as `(SELECT COUNT(*) FROM orders)`. The six checks above were written after the v2 cases were added and a baseline was recorded ([results/baseline_before_v2_checks.md](results/baseline_before_v2_checks.md): 35% of v2 bugs caught). `tests/test_trusted_queries.py` runs the full verifier on all 55 trusted queries, so any false positive on a correct query fails the tests.
 
 ## Running It
 
