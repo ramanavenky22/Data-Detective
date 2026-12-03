@@ -16,7 +16,7 @@ The data intentionally includes multiple orders for the same customer, an order 
 
 ## Benchmark Cases
 
-There are 22 cases: 12 positives (`case_001`–`case_015`), each with one controlled error, and 10 negative controls (`case_006`–`case_008`, `case_101`–`case_107`). Each negative control is a harmless rewrite of one of the positive questions and should not be flagged. Expected results were worked out by hand from the CSVs, and the validator checks them against DuckDB. The case format is described in [cases/CASE_FORMAT.md](cases/CASE_FORMAT.md).
+There are 50 cases: 30 positives (`case_001`–`case_005`, `case_009`–`case_015`, and `case_016`–`case_033`) and 20 negative controls (`case_006`–`case_008`, `case_034`–`case_043`, and `case_101`–`case_107`). Each negative control is a harmless rewrite of a positive question and should not be flagged. Expected results are checked against DuckDB by the validator. The case format is described in [cases/CASE_FORMAT.md](cases/CASE_FORMAT.md).
 
 | Case | Error type | Bug |
 |---|---|---|
@@ -32,7 +32,25 @@ There are 22 cases: 12 positives (`case_001`–`case_015`), each with one contro
 | 013 | grouping_mistake | `region` missing from GROUP BY |
 | 014 | incorrect_filter | Date range uses `< '2026-01-20'` for an inclusive end date |
 | 015 | wrong_denominator | `AVG` over line items instead of per order |
-| 006–008, 101–107 | negative_control | CTE filters, window-function denominator, `USING` joins, `EXISTS`, `AVG(CASE …)`, `GROUP BY 1, 2`, `IN (…)`, derived-table average |
+| 016 | incorrect_filter | Hardware category filter omitted |
+| 017 | incorrect_filter | Inclusive January 5 start date excluded |
+| 018 | incorrect_filter | East-region restriction omitted |
+| 019 | incorrect_sales_channel_filter | Retail substituted for partner in a channel list |
+| 020 | aggregation_grain | Order count used instead of distinct customer count |
+| 021 | wrong_denominator | Average computed per order instead of per customer |
+| 022 | grouping_mistake | Product name used instead of product category |
+| 023 | aggregation_grain | Item rows counted as orders by channel |
+| 024 | wrong_denominator | Global completed-order count used instead of each channel's order count |
+| 025 | wrong_denominator | Global completed revenue used instead of category revenue |
+| 026 | wrong_denominator | Discount rows averaged instead of order-level discount totals |
+| 027 | duplicate_aggregation | Item join duplicates order-level discount rows |
+| 028 | incorrect_filter | Discounted orders selected instead of orders without discounts |
+| 029 | duplicate_aggregation | Item-level join repeats order discounts in net revenue |
+| 030 | incorrect_aggregation | Maximum discount used instead of total discounts per order |
+| 031 | wrong_denominator | Global revenue used instead of channel revenue for discount rates |
+| 032 | incorrect_aggregation | Item rows counted instead of summing units |
+| 033 | aggregation_grain | Discount rows counted instead of discounted orders |
+| 006–008, 034–043, 101–107 | negative_control | Equivalent CTE, date-bound, disjunctive, distinct-count, pre-aggregation, and `UNION ALL` formulations |
 
 For example, `case_001_wrong_join` asks for completed revenue by customer segment. The correct result is Premium 150.0 and Standard 100.0. Its buggy query joins `order_items` on `customer_id`, which attaches the items of every order a customer placed to each of their orders and inflates Premium to 250.0. The verifier gets both a known semantic defect and concrete numerical evidence.
 
@@ -118,7 +136,9 @@ Caveats:
 
 To score verdicts produced elsewhere with the same metrics, such as LLM self-critique, pass `--predictions preds.json` in the form `{"method": {"case_id": true/false}}`. It can be combined with `--candidates`.
 
-## Preliminary Results
+## Earlier 22-Case Baseline Results
+
+The table below records the earlier 22-case run, before cases 016–043 were added. It is retained as a historical baseline; rerun the evaluator for results over all 50 cases.
 
 Hand-written bugs, 22 cases:
 
@@ -134,7 +154,7 @@ Hand-written bugs, 22 cases:
 
 What the results show:
 
-- **Running successfully proves nothing.** All 12 buggy queries execute. A "did it run?" check catches none of them.
+- **Running successfully proves nothing.** All 12 buggy queries in that baseline execute. A "did it run?" check catches none of them.
 - **Static and execution evidence complement each other.** `join_fanout` is the only check that catches the duplicate-aggregation cases (005, 009). The static checks are the only ones that catch the grouping mistake and the missing filters. Combining them gives the best detection rate.
 - **Three misses, kept on purpose:**
   - Case 014 (a date range that is one day short) passes every check. The verifier has no rule for range boundaries.
@@ -151,4 +171,4 @@ Limitations: the benchmark is small, synthetic, and written by the same people w
 1. Run the LLM pipeline (direct, tool-using, self-critique) on these questions. Judge its SQL with `--candidates` and score self-critique verdicts with `--predictions`.
 2. Add general checks for the three known misses: date-range boundaries, aggregation grain, and filters inside scalar subqueries. Test them on fresh held-out cases the checks were not designed against, and report those separately from the current cases.
 3. Add missing-value cases, which need NULLs added to the data.
-4. Grow the benchmark toward the 50-task target, ideally with cases written by someone who has not seen the verifier.
+4. Grow beyond 50 with fresh, held-out cases, ideally written by someone who has not seen the verifier.
