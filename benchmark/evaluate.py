@@ -75,6 +75,22 @@ def load_candidates(path: Path, cases: list[dict]) -> dict[str, str]:
     return {case_id: sql for case_id, sql in raw.items() if case_id in known}
 
 
+def default_out_dir(candidates: Path | None, predictions: Path | None) -> Path:
+    """results/ for the hand-written run alone; otherwise one folder per input file.
+
+    The input's parent folder is part of the name because every model's export uses the same
+    file names (llm_pipeline/outputs/<model>/candidates_tool_using.json), so the file name
+    alone would let one model's results overwrite another's. --predictions alone gets its
+    own folder too, so it never overwrites the committed hand-written results.
+    """
+    root = BENCHMARK_DIR / "results"
+    source = candidates or predictions
+    if source is None:
+        return root
+    source = source.resolve()
+    return root / source.parent.name / source.stem
+
+
 def score(rows: list[dict], method: str) -> dict:
     tp = sum(r["expected_detection"] and r["flagged"] for r in rows)
     fn = sum(r["expected_detection"] and not r["flagged"] for r in rows)
@@ -153,14 +169,12 @@ def main() -> int:
                         help='JSON {"case_id": "SQL"} of external (e.g. LLM-generated) queries to judge '
                              "instead of the hand-written buggy_sql")
     parser.add_argument("--out", type=Path,
-                        help="output folder (default: results/, or results/<candidates file name>/ "
-                             "with --candidates)")
+                        help="output folder (default: results/ for the hand-written benchmark alone, "
+                             "otherwise results/<input folder>/<input file name>/)")
     parser.add_argument("--no-chart", action="store_true")
     args = parser.parse_args()
     if args.out is None:
-        args.out = BENCHMARK_DIR / "results"
-        if args.candidates:
-            args.out = args.out / args.candidates.stem
+        args.out = default_out_dir(args.candidates, args.predictions)
 
     cases = load_cases()
     connection = connect()
@@ -260,10 +274,10 @@ def main() -> int:
         return "n/a" if v is None else f"{v * 100:.0f}%"
 
     error_types = sorted({k for m in metrics for k in m["detection_by_error_type"]})
-    lines = ["| Method | Detection rate | False-positive rate | Precision | Accuracy | Accepted-answer accuracy | TP/FN/FP/TN |",
-             "|---|---:|---:|---:|---:|---:|---|"]
+    lines = ["| Method | Cases | Detection rate | False-positive rate | Precision | Accuracy | Accepted-answer accuracy | TP/FN/FP/TN |",
+             "|---|---:|---:|---:|---:|---:|---:|---|"]
     for m in metrics:
-        lines.append(f"| {m['method']} | {pct(m['detection_rate'])} | {pct(m['false_positive_rate'])} | "
+        lines.append(f"| {m['method']} | {m['n_cases']} | {pct(m['detection_rate'])} | {pct(m['false_positive_rate'])} | "
                      f"{pct(m['precision'])} | {pct(m['accuracy'])} | {pct(m['accepted_answer_accuracy'])} | "
                      f"{m['tp']}/{m['fn']}/{m['fp']}/{m['tn']} |")
     lines += ["", "Detection rate by error type:", "",
