@@ -5,29 +5,28 @@ Modes (the experiment ladder, plus critic ablations):
   direct            rung 1  question + schema -> SQL in one call, no tools (per unique question)
   tool_using        rung 2  planner -> executor with tools -> SQL + answer (per unique question)
   self_critique     rung 3  the same model reviews its own tool_using plan, trace and SQL
-  agent_repair      planner -> executor -> critic, critic issues sent back to the executor (1 repair round)
-  agent_repair_verifier    as agent_repair, but failed deterministic checks also trigger a repair
   critique_given    critic judges each case's candidate query (buggy_sql), no tools (all cases)
   critique_given_tools     ablation: the critic may inspect data and run queries
   critique_given_evidence  ablation: the critic is shown the deterministic verifier's check results
   critique_given_plain     ablation: critic prompt without the review checklist
+  verify_repair     rung 5  the deterministic verifier judges the tool_using SQL; if it fails, the model
+                    repairs the query from the failed checks' evidence (up to 2 rounds, re-verified)
 
 Raw records go to outputs/<model>/<mode>/<case_id>.json. Exports in outputs/<model>/:
 
   candidates_direct.json, candidates_tool_using.json, candidates_self_critique_revised.json,
-  candidates_agent_repair*.json
+  candidates_verify_repair.json
       -> python benchmark/evaluate.py --candidates FILE
-  predictions_agent_repair*.json      (pair with the matching candidates file)
   predictions_self_critique.json      (pair with candidates_tool_using.json)
       -> python benchmark/evaluate.py --candidates .../candidates_tool_using.json --predictions FILE
   predictions_critique_given.json     (all critique_given* modes found)
       -> python benchmark/evaluate.py --predictions FILE
   summary.json                        tokens, cost, latency and failures per mode
 
-Usage (from the repository root):
-  .venv/bin/python llm_pipeline/run.py --model qwen2.5-coder-7b --modes direct,tool_using,self_critique,critique_given
-  .venv/bin/python llm_pipeline/run.py --model qwen2.5-coder-7b --cases case_001_wrong_join
-  .venv/bin/python llm_pipeline/run.py --model qwen2.5-coder-7b --export-only
+Usage (from the repository root, with the virtual environment active; works in PowerShell and bash):
+  python llm_pipeline/run.py --model qwen2.5-coder-7b --modes direct,tool_using,self_critique,critique_given
+  python llm_pipeline/run.py --model qwen2.5-coder-7b --cases case_001_wrong_join
+  python llm_pipeline/run.py --model qwen2.5-coder-7b --export-only
 """
 
 from __future__ import annotations
@@ -35,8 +34,10 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import threading
 import time
 import traceback
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 from pathlib import Path
 
@@ -48,11 +49,12 @@ from db import connect, load_cases  # noqa: E402
 from llm import LLM  # noqa: E402
 from verifier import verify  # noqa: E402
 
-GENERATION_MODES = ("direct", "tool_using", "self_critique")
-REPAIR_MODES = ("agent_repair", "agent_repair_verifier")
+GENERATION_MODES = ("direct", "tool_using", "self_critique", "verify_repair")
 CRITIQUE_GIVEN_MODES = ("critique_given", "critique_given_tools", "critique_given_evidence", "critique_given_plain")
-ALL_MODES = GENERATION_MODES + REPAIR_MODES + CRITIQUE_GIVEN_MODES
-FAILED_SQL = agent.FAILED_SQL
+ALL_MODES = GENERATION_MODES + CRITIQUE_GIVEN_MODES
+
+# Placeholder for a generation that produced no SQL: fails to execute, so it counts as wrong.
+FAILED_SQL = "SELECT * FROM generation_failed"
 
 
 def question_groups(cases: list[dict]) -> dict[str, dict]:
@@ -78,7 +80,7 @@ def save_record(model_name: str, mode: str, case_id: str, record: dict) -> None:
     (folder / f"{case_id}.json").write_text(json.dumps(record, indent=2, default=str), encoding="utf-8")
 
 
-def run_one(model, mode: str, case: dict, critic_inputs: dict) -> dict:
+def run_one(model, mode: str, case: dict, critic_inputs: dict, verifier_connection=None) -> dict:
     """Run one mode on one case and return its raw record (including every LLM call)."""
     llm = LLM(model)
     question = case["question"]
@@ -90,10 +92,11 @@ def run_one(model, mode: str, case: dict, critic_inputs: dict) -> dict:
             record["output"] = agent.generate_direct(llm, question)
         elif mode == "tool_using":
             record["output"] = agent.generate_with_tools(llm, question)
-        elif mode in REPAIR_MODES:
-            record["output"] = agent.analyze(llm, question, guard=False, max_repairs=1,
-                                             verifier_in_loop=mode == "agent_repair_verifier",
-                                             spec=case.get("verification_spec"))
+        elif mode == "verify_repair":
+            source = critic_inputs["tool_using"]
+            record["reviewed_sql"] = source["sql"]
+            record["output"] = agent.verify_and_repair(llm, question, source["sql"] or FAILED_SQL,
+                                                       case.get("verification_spec") or {}, verifier_connection)
         elif mode == "self_critique":
             source = critic_inputs["tool_using"]
             context = {k: source[k] for k in ("plan", "trace", "reasoning")}
@@ -129,7 +132,7 @@ def run_one(model, mode: str, case: dict, critic_inputs: dict) -> dict:
     return record
 
 
-def run(model_name: str, modes: list[str], case_filter: set[str] | None, force: bool) -> None:
+def run(model_name: str, modes: list[str], case_filter: set[str] | None, force: bool, workers: int = 1) -> None:
     model = get_model(model_name)
     cases = load_cases()
     if case_filter:
@@ -137,7 +140,6 @@ def run(model_name: str, modes: list[str], case_filter: set[str] | None, force: 
         if unknown:
             raise SystemExit(f"Unknown case ids: {sorted(unknown)}")
     representatives = list(question_groups(cases).values())
-    verifier_connection = connect()
 
     for mode in modes:
         targets = cases if mode in CRITIQUE_GIVEN_MODES else representatives
@@ -147,36 +149,52 @@ def run(model_name: str, modes: list[str], case_filter: set[str] | None, force: 
             else:
                 wanted = {c["question"] for c in cases if c["case_id"] in case_filter}
                 targets = [c for c in targets if c["question"] in wanted]
-        print(f"\n== {model.name} / {mode}: {len(targets)} case(s)")
-        for case in targets:
+        _log(f"== {model.name} / {mode}: {len(targets)} case(s)")
+
+        def job(case, mode=mode):
             case_id = case["case_id"]
             if not force and load_record(model.name, mode, case_id):
-                print(f"  {case_id}: cached")
-                continue
+                return
             critic_inputs = {}
-            if mode == "self_critique":
+            if mode in ("self_critique", "verify_repair"):
                 source = load_record(model.name, "tool_using", case_id)
                 if not source or source.get("error"):
-                    print(f"  {case_id}: skipped (no successful tool_using record to critique)")
-                    continue
+                    _log(f"  {model.name}/{mode}/{case_id}: skipped (no successful tool_using record)")
+                    return
                 critic_inputs["tool_using"] = source["output"]
+            # DuckDB connections are not shared across threads: each job opens its own.
+            verifier_connection = connect()
             if mode == "critique_given_evidence":
                 verdict = verify(verifier_connection, case["buggy_sql"], case.get("verification_spec"))
                 critic_inputs["evidence"] = verdict.to_dict()["checks"]
-            record = run_one(model, mode, case, critic_inputs)
+            record = run_one(model, mode, case, critic_inputs, verifier_connection)
             save_record(model.name, mode, case_id, record)
             status = "ERROR " + record["error"] if record["error"] else _status(mode, record["output"])
-            print(f"  {case_id}: {status} ({record['wall_time_ms'] / 1000:.1f}s, "
-                  f"{record['totals']['llm_calls']} calls)")
+            _log(f"  {model.name}/{mode}/{case_id}: {status} ({record['wall_time_ms'] / 1000:.1f}s, "
+                 f"{record['totals']['llm_calls']} calls)")
+
+        # Cases of one mode run concurrently; modes stay in order because self_critique and
+        # verify_repair read the tool_using records. The shared rate limiter caps the request rate.
+        with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
+            list(pool.map(job, targets))
     export(model.name)
+
+
+_print_lock = threading.Lock()
+
+
+def _log(message: str) -> None:
+    with _print_lock:
+        print(message, flush=True)
 
 
 def _status(mode: str, output: dict) -> str:
     if mode in ("direct", "tool_using"):
         execution = output["execution"]
         return f"error: {execution['error'][:80]}" if "error" in execution else f"{execution['row_count']} row(s)"
-    if mode in REPAIR_MODES:
-        return f"{output['status']} after {len(output['rounds'])} round(s)"
+    if mode == "verify_repair":
+        return (f"flagged={output['initially_flagged']} -> {output['finally_flagged']} "
+                f"after {output['repair_rounds']} repair(s)")
     return "flagged" if output["flagged"] else "accepted"
 
 
@@ -186,9 +204,7 @@ def export(model_name: str) -> None:
     if not root.exists():
         return
     summary = {}
-    candidates: dict[str, dict] = {"direct": {}, "tool_using": {}, "self_critique_revised": {},
-                                   **{mode: {} for mode in REPAIR_MODES}}
-    repair_predictions: dict[str, dict] = {mode: {} for mode in REPAIR_MODES}
+    candidates: dict[str, dict] = {"direct": {}, "tool_using": {}, "self_critique_revised": {}, "verify_repair": {}}
     self_critique_predictions: dict[str, bool] = {}
     given_predictions: dict[str, dict] = {}
 
@@ -211,11 +227,8 @@ def export(model_name: str) -> None:
             out, case_id = r["output"], r["case_id"]
             if mode in ("direct", "tool_using"):
                 candidates[mode][case_id] = (out or {}).get("sql") or FAILED_SQL
-            elif mode in REPAIR_MODES:
-                candidates[mode][case_id] = (out or {}).get("sql") or FAILED_SQL
-                if out is not None:
-                    # A final "warning" means the agent still doubts its answer after repair.
-                    repair_predictions[mode][case_id] = out["status"] == "warning"
+            elif mode == "verify_repair":
+                candidates[mode][case_id] = (out or {}).get("final_sql") or FAILED_SQL
             elif mode == "self_critique":
                 if out is None:
                     continue
@@ -233,9 +246,6 @@ def export(model_name: str) -> None:
         write(f"candidates_{mode}.json", data)
     if self_critique_predictions:
         write("predictions_self_critique.json", {f"{model_name}/self_critique": self_critique_predictions})
-    for mode, data in repair_predictions.items():
-        if data:
-            write(f"predictions_{mode}.json", {f"{model_name}/{mode}": data})
     write("predictions_critique_given.json", given_predictions)
     write("summary.json", summary)
     print(f"\nExported evaluator files to {root}")
@@ -243,23 +253,37 @@ def export(model_name: str) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--model", required=True)
-    parser.add_argument("--modes", default="direct,tool_using,self_critique,critique_given",
+    parser.add_argument("--model", required=True,
+                        help="model name, or a comma-separated list run one after another in this process "
+                             "(so a provider rate limit is shared)")
+    parser.add_argument("--modes", default="direct,tool_using,self_critique,verify_repair,critique_given",
                         help=f"comma-separated, from: {', '.join(ALL_MODES)}")
     parser.add_argument("--cases", help="comma-separated case ids (default: all)")
     parser.add_argument("--force", action="store_true", help="re-run cases that already have a saved record")
+    parser.add_argument("--workers", type=int, default=1,
+                        help="cases run concurrently per model; with several models, the models also run "
+                             "concurrently. All requests to one provider share its rate limit.")
     parser.add_argument("--export-only", action="store_true", help="only rebuild export files from saved records")
     args = parser.parse_args()
 
+    model_names = [m.strip() for m in args.model.split(",") if m.strip()]
     if args.export_only:
-        export(get_model(args.model).name)
+        for name in model_names:
+            export(get_model(name).name)
         return 0
     modes = [m.strip() for m in args.modes.split(",") if m.strip()]
     bad = [m for m in modes if m not in ALL_MODES]
     if bad:
         raise SystemExit(f"Unknown modes {bad}. Available: {', '.join(ALL_MODES)}")
     case_filter = {c.strip() for c in args.cases.split(",")} if args.cases else None
-    run(args.model, modes, case_filter, args.force)
+    if args.workers > 1 and len(model_names) > 1:
+        with ThreadPoolExecutor(max_workers=len(model_names)) as pool:
+            futures = [pool.submit(run, name, modes, case_filter, args.force, args.workers) for name in model_names]
+            for future in futures:
+                future.result()
+    else:
+        for name in model_names:
+            run(name, modes, case_filter, args.force, args.workers)
     return 0
 
 

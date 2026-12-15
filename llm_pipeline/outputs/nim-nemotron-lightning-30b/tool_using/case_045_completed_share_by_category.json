@@ -1,0 +1,835 @@
+{
+  "case_id": "case_045_completed_share_by_category",
+  "mode": "tool_using",
+  "model": "nim-nemotron-lightning-30b",
+  "model_id": "nvidia/nemotron-3.5-lightning-30b-a3b",
+  "question": "What percentage of each product category's revenue came from completed orders?",
+  "output": {
+    "plan": [
+      "Step 1: Identify the necessary tables and their relationships. Revenue is derived from order_items (quantity * unit_price). To filter by order status and link to product categories, join order_items.order_id \u2192 orders.order_id and order_items.product_id \u2192 products.product_id.",
+      "Step 2: Define the population and order-status filter. The total population includes all orders. The 'completed orders' subset will be identified by orders.status. Before writing the final query, check the distinct values in orders.status to confirm which label (e.g., 'completed', 'delivered') correctly represents finished orders.",
+      "Step 3: Specify the grouping level and aggregation. Group results by products.category. For each category, compute two aggregates: (a) total revenue = SUM(order_items.quantity * order_items.unit_price) across all orders, and (b) completed-order revenue = SUM(CASE WHEN orders.status = 'completed' THEN order_items.quantity * order_items.unit_price ELSE 0 END).",
+      "Step 4: Calculate the percentage per category. For each product category, divide completed-order revenue by total revenue and multiply by 100 to get the share of revenue from completed orders.",
+      "Step 5: Perform data quality checks before trusting results. Verify referential integrity (every order_id in order_items exists in orders, every product_id exists in products), check for NULLs in quantity/unit_price, ensure no negative values in revenue components, and confirm there are no duplicate order_item rows that would inflate revenue totals."
+    ],
+    "sql": "SELECT \n    p.category,\n    SUM(oi.quantity * oi.unit_price) AS total_revenue,\n    SUM(CASE WHEN o.status = 'completed' THEN oi.quantity * oi.unit_price ELSE 0 END) AS completed_revenue,\n    ROUND(\n        SUM(CASE WHEN o.status = 'completed' THEN oi.quantity * oi.unit_price ELSE 0 END) \n        / NULLIF(SUM(oi.quantity * oi.unit_price), 0) * 100, \n        2\n    ) AS pct_completed\nFROM order_items oi\nJOIN orders o ON oi.order_id = o.order_id\nJOIN products p ON oi.product_id = p.product_id\nGROUP BY p.category\nORDER BY p.category;",
+    "answer": "Accessories: 66.67%, Hardware: 100.00%",
+    "reasoning": "The query joins order_items to orders (to filter by status) and to products (to get category). For each product category, it computes total revenue across all orders and completed-order revenue (only orders with status='completed'). The percentage is completed_revenue / total_revenue * 100. Results: Accessories category has $150 total revenue, $100 from completed orders \u2192 66.67%; Hardware category has $150 total revenue, all $150 from completed orders \u2192 100.00%.",
+    "trace": [
+      {
+        "role": "executor",
+        "tool": "inspect_table",
+        "arguments": {
+          "table_name": "orders"
+        },
+        "result": {
+          "table": "orders",
+          "row_count": 6,
+          "columns": {
+            "order_id": {
+              "distinct": 6,
+              "nulls": 0
+            },
+            "customer_id": {
+              "distinct": 4,
+              "nulls": 0
+            },
+            "order_date": {
+              "distinct": 6,
+              "nulls": 0
+            },
+            "status": {
+              "distinct": 2,
+              "nulls": 0
+            },
+            "sales_channel": {
+              "distinct": 3,
+              "nulls": 0
+            }
+          },
+          "sample_rows": [
+            {
+              "order_id": "O1001",
+              "customer_id": "C001",
+              "order_date": "2026-01-05",
+              "status": "completed",
+              "sales_channel": "online"
+            },
+            {
+              "order_id": "O1002",
+              "customer_id": "C001",
+              "order_date": "2026-01-10",
+              "status": "completed",
+              "sales_channel": "online"
+            },
+            {
+              "order_id": "O1003",
+              "customer_id": "C002",
+              "order_date": "2026-01-11",
+              "status": "completed",
+              "sales_channel": "retail"
+            },
+            {
+              "order_id": "O1004",
+              "customer_id": "C003",
+              "order_date": "2026-01-15",
+              "status": "cancelled",
+              "sales_channel": "online"
+            },
+            {
+              "order_id": "O1005",
+              "customer_id": "C003",
+              "order_date": "2026-01-20",
+              "status": "completed",
+              "sales_channel": "retail"
+            }
+          ]
+        },
+        "latency_ms": 17.7
+      },
+      {
+        "role": "executor",
+        "tool": "inspect_table",
+        "arguments": {
+          "table_name": "order_items"
+        },
+        "result": {
+          "table": "order_items",
+          "row_count": 7,
+          "columns": {
+            "order_id": {
+              "distinct": 6,
+              "nulls": 0
+            },
+            "customer_id": {
+              "distinct": 4,
+              "nulls": 0
+            },
+            "product_id": {
+              "distinct": 3,
+              "nulls": 0
+            },
+            "quantity": {
+              "distinct": 4,
+              "nulls": 0
+            },
+            "unit_price": {
+              "distinct": 3,
+              "nulls": 0
+            }
+          },
+          "sample_rows": [
+            {
+              "order_id": "O1001",
+              "customer_id": "C001",
+              "product_id": "P001",
+              "quantity": 2,
+              "unit_price": 10.0
+            },
+            {
+              "order_id": "O1001",
+              "customer_id": "C001",
+              "product_id": "P002",
+              "quantity": 1,
+              "unit_price": 20.0
+            },
+            {
+              "order_id": "O1002",
+              "customer_id": "C001",
+              "product_id": "P001",
+              "quantity": 1,
+              "unit_price": 10.0
+            },
+            {
+              "order_id": "O1003",
+              "customer_id": "C002",
+              "product_id": "P002",
+              "quantity": 3,
+              "unit_price": 20.0
+            },
+            {
+              "order_id": "O1004",
+              "customer_id": "C003",
+              "product_id": "P003",
+              "quantity": 1,
+              "unit_price": 50.0
+            }
+          ]
+        },
+        "latency_ms": 9.8
+      },
+      {
+        "role": "executor",
+        "tool": "inspect_table",
+        "arguments": {
+          "table_name": "products"
+        },
+        "result": {
+          "table": "products",
+          "row_count": 3,
+          "columns": {
+            "product_id": {
+              "distinct": 3,
+              "nulls": 0
+            },
+            "product_name": {
+              "distinct": 3,
+              "nulls": 0
+            },
+            "category": {
+              "distinct": 2,
+              "nulls": 0
+            }
+          },
+          "sample_rows": [
+            {
+              "product_id": "P001",
+              "product_name": "Widget A",
+              "category": "Hardware"
+            },
+            {
+              "product_id": "P002",
+              "product_name": "Widget B",
+              "category": "Hardware"
+            },
+            {
+              "product_id": "P003",
+              "product_name": "Gadget C",
+              "category": "Accessories"
+            }
+          ]
+        },
+        "latency_ms": 8.5
+      },
+      {
+        "role": "executor",
+        "tool": "inspect_table",
+        "arguments": {
+          "table_name": "order_discounts"
+        },
+        "result": {
+          "table": "order_discounts",
+          "row_count": 4,
+          "columns": {
+            "discount_id": {
+              "distinct": 4,
+              "nulls": 0
+            },
+            "order_id": {
+              "distinct": 3,
+              "nulls": 0
+            },
+            "discount_code": {
+              "distinct": 4,
+              "nulls": 0
+            },
+            "discount_amount": {
+              "distinct": 4,
+              "nulls": 0
+            }
+          },
+          "sample_rows": [
+            {
+              "discount_id": "D001",
+              "order_id": "O1001",
+              "discount_code": "WELCOME",
+              "discount_amount": 5.0
+            },
+            {
+              "discount_id": "D002",
+              "order_id": "O1001",
+              "discount_code": "BUNDLE",
+              "discount_amount": 2.0
+            },
+            {
+              "discount_id": "D003",
+              "order_id": "O1005",
+              "discount_code": "LOYALTY",
+              "discount_amount": 10.0
+            },
+            {
+              "discount_id": "D004",
+              "order_id": "O1006",
+              "discount_code": "PARTNER",
+              "discount_amount": 4.0
+            }
+          ]
+        },
+        "latency_ms": 9.0
+      },
+      {
+        "role": "executor",
+        "tool": "run_sql",
+        "arguments": {
+          "query": "SELECT \n    p.category,\n    SUM(oi.quantity * oi.unit_price) AS total_revenue,\n    SUM(CASE WHEN o.status = 'completed' THEN oi.quantity * oi.unit_price ELSE 0 END) AS completed_revenue,\n    ROUND(\n        SUM(CASE WHEN o.status = 'completed' THEN oi.quantity * oi.unit_price ELSE 0 END) \n        / NULLIF(SUM(oi.quantity * oi.unit_price), 0) * 100, \n        2\n    ) AS pct_completed\nFROM order_items oi\nJOIN orders o ON oi.order_id = o.order_id\nJOIN products p ON oi.product_id = p.product_id\nGROUP BY p.category\nORDER BY p.category;"
+        },
+        "result": {
+          "columns": [
+            "category",
+            "total_revenue",
+            "completed_revenue",
+            "pct_completed"
+          ],
+          "rows": [
+            {
+              "category": "Accessories",
+              "total_revenue": 150.0,
+              "completed_revenue": 100.0,
+              "pct_completed": 66.67
+            },
+            {
+              "category": "Hardware",
+              "total_revenue": 150.0,
+              "completed_revenue": 150.0,
+              "pct_completed": 100.0
+            }
+          ],
+          "row_count": 2,
+          "truncated": false
+        },
+        "latency_ms": 8.9
+      }
+    ],
+    "execution": {
+      "columns": [
+        "category",
+        "total_revenue",
+        "completed_revenue",
+        "pct_completed"
+      ],
+      "rows": [
+        {
+          "category": "Accessories",
+          "total_revenue": 150.0,
+          "completed_revenue": 100.0,
+          "pct_completed": 66.67
+        },
+        {
+          "category": "Hardware",
+          "total_revenue": 150.0,
+          "completed_revenue": 150.0,
+          "pct_completed": 100.0
+        }
+      ],
+      "row_count": 2,
+      "truncated": false
+    }
+  },
+  "error": null,
+  "wall_time_ms": 200450.2,
+  "llm_calls": [
+    {
+      "stage": "planner",
+      "messages": [
+        {
+          "role": "system",
+          "content": "You are a careful data analyst. You answer questions about a DuckDB database by writing SQL. Before any query is written, plan the analysis.\n\nWrite a short numbered plan (3-6 steps): which tables are needed and how they relate, which rows\nbelong in the population, the grouping level, the aggregation, and what you should check in the\ndata before trusting the final query. Do not write the final SQL.\n\nRespond with a JSON object: {\"plan\": [\"<step 1>\", \"<step 2>\", ...]}"
+        },
+        {
+          "role": "user",
+          "content": "Schema:\n-- Business definitions (shown to the LLM with the schema):\n-- * revenue = gross item revenue, SUM(order_items.quantity * order_items.unit_price), before discounts.\n-- * order_discounts lists discounts applied to an order; an order can have several.\n-- * a share or rate is a fraction between 0 and 1; a percentage is between 0 and 100.\n-- * money columns are in dollars unless the column name says otherwise (shipping_cost_cents is in cents).\n-- * an order can be split into several shipments; delivered_date is NULL while a shipment is in transit.\n-- * customer_profiles columns are NULL when the value was never recorded.\n\nCREATE TABLE customers (\n    customer_id VARCHAR PRIMARY KEY,\n    customer_name VARCHAR NOT NULL,\n    segment VARCHAR NOT NULL,\n    region VARCHAR NOT NULL\n);\n\nCREATE TABLE products (\n    product_id VARCHAR PRIMARY KEY,\n    product_name VARCHAR NOT NULL,\n    category VARCHAR NOT NULL\n);\n\nCREATE TABLE orders (\n    order_id VARCHAR PRIMARY KEY,\n    customer_id VARCHAR NOT NULL,\n    order_date DATE NOT NULL,\n    status VARCHAR NOT NULL,\n    sales_channel VARCHAR NOT NULL,\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id)\n);\n\nCREATE TABLE order_discounts (\n    discount_id VARCHAR PRIMARY KEY,\n    order_id VARCHAR NOT NULL,\n    discount_code VARCHAR NOT NULL,\n    discount_amount DECIMAL(10, 2) NOT NULL,\n    FOREIGN KEY (order_id) REFERENCES orders(order_id)\n);\n\nCREATE TABLE order_items (\n    order_id VARCHAR NOT NULL,\n    customer_id VARCHAR NOT NULL,\n    product_id VARCHAR NOT NULL,\n    quantity INTEGER NOT NULL,\n    unit_price DECIMAL(10, 2) NOT NULL,\n    PRIMARY KEY (order_id, product_id),\n    FOREIGN KEY (order_id) REFERENCES orders(order_id),\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id),\n    FOREIGN KEY (product_id) REFERENCES products(product_id)\n);\n\nCREATE TABLE shipments (\n    shipment_id VARCHAR PRIMARY KEY,\n    order_id VARCHAR NOT NULL,\n    carrier VARCHAR NOT NULL,\n    shipped_date DATE NOT NULL,\n    delivered_date DATE,\n    shipping_cost_cents INTEGER NOT NULL,\n    FOREIGN KEY (order_id) REFERENCES orders(order_id)\n);\n\nCREATE TABLE customer_profiles (\n    customer_id VARCHAR PRIMARY KEY,\n    signup_channel VARCHAR,\n    age INTEGER,\n    newsletter BOOLEAN NOT NULL,\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id)\n);\n\nQuestion: What percentage of each product category's revenue came from completed orders?"
+        }
+      ],
+      "response": {
+        "role": "assistant",
+        "content": "{\"plan\": [\"Step 1: Identify the necessary tables and their relationships. Revenue is derived from order_items (quantity * unit_price). To filter by order status and link to product categories, join order_items.order_id \u2192 orders.order_id and order_items.product_id \u2192 products.product_id.\", \"Step 2: Define the population and order-status filter. The total population includes all orders. The 'completed orders' subset will be identified by orders.status. Before writing the final query, check the distinct values in orders.status to confirm which label (e.g., 'completed', 'delivered') correctly represents finished orders.\", \"Step 3: Specify the grouping level and aggregation. Group results by products.category. For each category, compute two aggregates: (a) total revenue = SUM(order_items.quantity * order_items.unit_price) across all orders, and (b) completed-order revenue = SUM(CASE WHEN orders.status = 'completed' THEN order_items.quantity * order_items.unit_price ELSE 0 END).\", \"Step 4: Calculate the percentage per category. For each product category, divide completed-order revenue by total revenue and multiply by 100 to get the share of revenue from completed orders.\", \"Step 5: Perform data quality checks before trusting results. Verify referential integrity (every order_id in order_items exists in orders, every product_id exists in products), check for NULLs in quantity/unit_price, ensure no negative values in revenue components, and confirm there are no duplicate order_item rows that would inflate revenue totals.\"]}"
+      },
+      "prompt_tokens": 680,
+      "completion_tokens": 1538,
+      "cost_usd": 0.0,
+      "latency_ms": 23802.1,
+      "temperature": 0.0,
+      "error": null
+    },
+    {
+      "stage": "executor",
+      "messages": [
+        {
+          "role": "system",
+          "content": "You are a careful data analyst. You answer questions about a DuckDB database by writing SQL. You have tools to inspect the schema and data and to run read-only queries.\n\nFollow the plan. Inspect the data and run intermediate queries as needed, then run your final\nquery to see its result. When you are confident, call submit_answer with the final SQL, the\nanswer and your reasoning. Use the tools; do not guess values you can look up."
+        },
+        {
+          "role": "user",
+          "content": "Schema:\n-- Business definitions (shown to the LLM with the schema):\n-- * revenue = gross item revenue, SUM(order_items.quantity * order_items.unit_price), before discounts.\n-- * order_discounts lists discounts applied to an order; an order can have several.\n-- * a share or rate is a fraction between 0 and 1; a percentage is between 0 and 100.\n-- * money columns are in dollars unless the column name says otherwise (shipping_cost_cents is in cents).\n-- * an order can be split into several shipments; delivered_date is NULL while a shipment is in transit.\n-- * customer_profiles columns are NULL when the value was never recorded.\n\nCREATE TABLE customers (\n    customer_id VARCHAR PRIMARY KEY,\n    customer_name VARCHAR NOT NULL,\n    segment VARCHAR NOT NULL,\n    region VARCHAR NOT NULL\n);\n\nCREATE TABLE products (\n    product_id VARCHAR PRIMARY KEY,\n    product_name VARCHAR NOT NULL,\n    category VARCHAR NOT NULL\n);\n\nCREATE TABLE orders (\n    order_id VARCHAR PRIMARY KEY,\n    customer_id VARCHAR NOT NULL,\n    order_date DATE NOT NULL,\n    status VARCHAR NOT NULL,\n    sales_channel VARCHAR NOT NULL,\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id)\n);\n\nCREATE TABLE order_discounts (\n    discount_id VARCHAR PRIMARY KEY,\n    order_id VARCHAR NOT NULL,\n    discount_code VARCHAR NOT NULL,\n    discount_amount DECIMAL(10, 2) NOT NULL,\n    FOREIGN KEY (order_id) REFERENCES orders(order_id)\n);\n\nCREATE TABLE order_items (\n    order_id VARCHAR NOT NULL,\n    customer_id VARCHAR NOT NULL,\n    product_id VARCHAR NOT NULL,\n    quantity INTEGER NOT NULL,\n    unit_price DECIMAL(10, 2) NOT NULL,\n    PRIMARY KEY (order_id, product_id),\n    FOREIGN KEY (order_id) REFERENCES orders(order_id),\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id),\n    FOREIGN KEY (product_id) REFERENCES products(product_id)\n);\n\nCREATE TABLE shipments (\n    shipment_id VARCHAR PRIMARY KEY,\n    order_id VARCHAR NOT NULL,\n    carrier VARCHAR NOT NULL,\n    shipped_date DATE NOT NULL,\n    delivered_date DATE,\n    shipping_cost_cents INTEGER NOT NULL,\n    FOREIGN KEY (order_id) REFERENCES orders(order_id)\n);\n\nCREATE TABLE customer_profiles (\n    customer_id VARCHAR PRIMARY KEY,\n    signup_channel VARCHAR,\n    age INTEGER,\n    newsletter BOOLEAN NOT NULL,\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id)\n);\n\nQuestion: What percentage of each product category's revenue came from completed orders?\n\nPlan:\n1. Step 1: Identify the necessary tables and their relationships. Revenue is derived from order_items (quantity * unit_price). To filter by order status and link to product categories, join order_items.order_id \u2192 orders.order_id and order_items.product_id \u2192 products.product_id.\n2. Step 2: Define the population and order-status filter. The total population includes all orders. The 'completed orders' subset will be identified by orders.status. Before writing the final query, check the distinct values in orders.status to confirm which label (e.g., 'completed', 'delivered') correctly represents finished orders.\n3. Step 3: Specify the grouping level and aggregation. Group results by products.category. For each category, compute two aggregates: (a) total revenue = SUM(order_items.quantity * order_items.unit_price) across all orders, and (b) completed-order revenue = SUM(CASE WHEN orders.status = 'completed' THEN order_items.quantity * order_items.unit_price ELSE 0 END).\n4. Step 4: Calculate the percentage per category. For each product category, divide completed-order revenue by total revenue and multiply by 100 to get the share of revenue from completed orders.\n5. Step 5: Perform data quality checks before trusting results. Verify referential integrity (every order_id in order_items exists in orders, every product_id exists in products), check for NULLs in quantity/unit_price, ensure no negative values in revenue components, and confirm there are no duplicate order_item rows that would inflate revenue totals."
+        }
+      ],
+      "response": {
+        "role": "assistant",
+        "content": "",
+        "tool_calls": [
+          {
+            "id": "call-4960cdda-15e0-4a1d-9079-124eec20cdb7",
+            "type": "function",
+            "function": {
+              "name": "inspect_table",
+              "arguments": "{\"table_name\": \"orders\"}"
+            }
+          }
+        ]
+      },
+      "prompt_tokens": 1546,
+      "completion_tokens": 96,
+      "cost_usd": 0.0,
+      "latency_ms": 981.8,
+      "temperature": 0.0,
+      "error": null
+    },
+    {
+      "stage": "executor",
+      "messages": [
+        {
+          "role": "system",
+          "content": "You are a careful data analyst. You answer questions about a DuckDB database by writing SQL. You have tools to inspect the schema and data and to run read-only queries.\n\nFollow the plan. Inspect the data and run intermediate queries as needed, then run your final\nquery to see its result. When you are confident, call submit_answer with the final SQL, the\nanswer and your reasoning. Use the tools; do not guess values you can look up."
+        },
+        {
+          "role": "user",
+          "content": "Schema:\n-- Business definitions (shown to the LLM with the schema):\n-- * revenue = gross item revenue, SUM(order_items.quantity * order_items.unit_price), before discounts.\n-- * order_discounts lists discounts applied to an order; an order can have several.\n-- * a share or rate is a fraction between 0 and 1; a percentage is between 0 and 100.\n-- * money columns are in dollars unless the column name says otherwise (shipping_cost_cents is in cents).\n-- * an order can be split into several shipments; delivered_date is NULL while a shipment is in transit.\n-- * customer_profiles columns are NULL when the value was never recorded.\n\nCREATE TABLE customers (\n    customer_id VARCHAR PRIMARY KEY,\n    customer_name VARCHAR NOT NULL,\n    segment VARCHAR NOT NULL,\n    region VARCHAR NOT NULL\n);\n\nCREATE TABLE products (\n    product_id VARCHAR PRIMARY KEY,\n    product_name VARCHAR NOT NULL,\n    category VARCHAR NOT NULL\n);\n\nCREATE TABLE orders (\n    order_id VARCHAR PRIMARY KEY,\n    customer_id VARCHAR NOT NULL,\n    order_date DATE NOT NULL,\n    status VARCHAR NOT NULL,\n    sales_channel VARCHAR NOT NULL,\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id)\n);\n\nCREATE TABLE order_discounts (\n    discount_id VARCHAR PRIMARY KEY,\n    order_id VARCHAR NOT NULL,\n    discount_code VARCHAR NOT NULL,\n    discount_amount DECIMAL(10, 2) NOT NULL,\n    FOREIGN KEY (order_id) REFERENCES orders(order_id)\n);\n\nCREATE TABLE order_items (\n    order_id VARCHAR NOT NULL,\n    customer_id VARCHAR NOT NULL,\n    product_id VARCHAR NOT NULL,\n    quantity INTEGER NOT NULL,\n    unit_price DECIMAL(10, 2) NOT NULL,\n    PRIMARY KEY (order_id, product_id),\n    FOREIGN KEY (order_id) REFERENCES orders(order_id),\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id),\n    FOREIGN KEY (product_id) REFERENCES products(product_id)\n);\n\nCREATE TABLE shipments (\n    shipment_id VARCHAR PRIMARY KEY,\n    order_id VARCHAR NOT NULL,\n    carrier VARCHAR NOT NULL,\n    shipped_date DATE NOT NULL,\n    delivered_date DATE,\n    shipping_cost_cents INTEGER NOT NULL,\n    FOREIGN KEY (order_id) REFERENCES orders(order_id)\n);\n\nCREATE TABLE customer_profiles (\n    customer_id VARCHAR PRIMARY KEY,\n    signup_channel VARCHAR,\n    age INTEGER,\n    newsletter BOOLEAN NOT NULL,\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id)\n);\n\nQuestion: What percentage of each product category's revenue came from completed orders?\n\nPlan:\n1. Step 1: Identify the necessary tables and their relationships. Revenue is derived from order_items (quantity * unit_price). To filter by order status and link to product categories, join order_items.order_id \u2192 orders.order_id and order_items.product_id \u2192 products.product_id.\n2. Step 2: Define the population and order-status filter. The total population includes all orders. The 'completed orders' subset will be identified by orders.status. Before writing the final query, check the distinct values in orders.status to confirm which label (e.g., 'completed', 'delivered') correctly represents finished orders.\n3. Step 3: Specify the grouping level and aggregation. Group results by products.category. For each category, compute two aggregates: (a) total revenue = SUM(order_items.quantity * order_items.unit_price) across all orders, and (b) completed-order revenue = SUM(CASE WHEN orders.status = 'completed' THEN order_items.quantity * order_items.unit_price ELSE 0 END).\n4. Step 4: Calculate the percentage per category. For each product category, divide completed-order revenue by total revenue and multiply by 100 to get the share of revenue from completed orders.\n5. Step 5: Perform data quality checks before trusting results. Verify referential integrity (every order_id in order_items exists in orders, every product_id exists in products), check for NULLs in quantity/unit_price, ensure no negative values in revenue components, and confirm there are no duplicate order_item rows that would inflate revenue totals."
+        },
+        {
+          "role": "assistant",
+          "content": "",
+          "tool_calls": [
+            {
+              "id": "call-4960cdda-15e0-4a1d-9079-124eec20cdb7",
+              "type": "function",
+              "function": {
+                "name": "inspect_table",
+                "arguments": "{\"table_name\": \"orders\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call-4960cdda-15e0-4a1d-9079-124eec20cdb7",
+          "content": "{\"table\": \"orders\", \"row_count\": 6, \"columns\": {\"order_id\": {\"distinct\": 6, \"nulls\": 0}, \"customer_id\": {\"distinct\": 4, \"nulls\": 0}, \"order_date\": {\"distinct\": 6, \"nulls\": 0}, \"status\": {\"distinct\": 2, \"nulls\": 0}, \"sales_channel\": {\"distinct\": 3, \"nulls\": 0}}, \"sample_rows\": [{\"order_id\": \"O1001\", \"customer_id\": \"C001\", \"order_date\": \"2026-01-05\", \"status\": \"completed\", \"sales_channel\": \"online\"}, {\"order_id\": \"O1002\", \"customer_id\": \"C001\", \"order_date\": \"2026-01-10\", \"status\": \"completed\", \"sales_channel\": \"online\"}, {\"order_id\": \"O1003\", \"customer_id\": \"C002\", \"order_date\": \"2026-01-11\", \"status\": \"completed\", \"sales_channel\": \"retail\"}, {\"order_id\": \"O1004\", \"customer_id\": \"C003\", \"order_date\": \"2026-01-15\", \"status\": \"cancelled\", \"sales_channel\": \"online\"}, {\"order_id\": \"O1005\", \"customer_id\": \"C003\", \"order_date\": \"2026-01-20\", \"status\": \"completed\", \"sales_channel\": \"retail\"}]}"
+        }
+      ],
+      "response": {
+        "role": "assistant",
+        "content": "",
+        "tool_calls": [
+          {
+            "id": "call-3c3b09c1-9665-4178-b39c-e1a36299a633",
+            "type": "function",
+            "function": {
+              "name": "inspect_table",
+              "arguments": "{\"table_name\": \"order_items\"}"
+            }
+          }
+        ]
+      },
+      "prompt_tokens": 1954,
+      "completion_tokens": 68,
+      "cost_usd": 0.0,
+      "latency_ms": 698.8,
+      "temperature": 0.0,
+      "error": null
+    },
+    {
+      "stage": "executor",
+      "messages": [
+        {
+          "role": "system",
+          "content": "You are a careful data analyst. You answer questions about a DuckDB database by writing SQL. You have tools to inspect the schema and data and to run read-only queries.\n\nFollow the plan. Inspect the data and run intermediate queries as needed, then run your final\nquery to see its result. When you are confident, call submit_answer with the final SQL, the\nanswer and your reasoning. Use the tools; do not guess values you can look up."
+        },
+        {
+          "role": "user",
+          "content": "Schema:\n-- Business definitions (shown to the LLM with the schema):\n-- * revenue = gross item revenue, SUM(order_items.quantity * order_items.unit_price), before discounts.\n-- * order_discounts lists discounts applied to an order; an order can have several.\n-- * a share or rate is a fraction between 0 and 1; a percentage is between 0 and 100.\n-- * money columns are in dollars unless the column name says otherwise (shipping_cost_cents is in cents).\n-- * an order can be split into several shipments; delivered_date is NULL while a shipment is in transit.\n-- * customer_profiles columns are NULL when the value was never recorded.\n\nCREATE TABLE customers (\n    customer_id VARCHAR PRIMARY KEY,\n    customer_name VARCHAR NOT NULL,\n    segment VARCHAR NOT NULL,\n    region VARCHAR NOT NULL\n);\n\nCREATE TABLE products (\n    product_id VARCHAR PRIMARY KEY,\n    product_name VARCHAR NOT NULL,\n    category VARCHAR NOT NULL\n);\n\nCREATE TABLE orders (\n    order_id VARCHAR PRIMARY KEY,\n    customer_id VARCHAR NOT NULL,\n    order_date DATE NOT NULL,\n    status VARCHAR NOT NULL,\n    sales_channel VARCHAR NOT NULL,\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id)\n);\n\nCREATE TABLE order_discounts (\n    discount_id VARCHAR PRIMARY KEY,\n    order_id VARCHAR NOT NULL,\n    discount_code VARCHAR NOT NULL,\n    discount_amount DECIMAL(10, 2) NOT NULL,\n    FOREIGN KEY (order_id) REFERENCES orders(order_id)\n);\n\nCREATE TABLE order_items (\n    order_id VARCHAR NOT NULL,\n    customer_id VARCHAR NOT NULL,\n    product_id VARCHAR NOT NULL,\n    quantity INTEGER NOT NULL,\n    unit_price DECIMAL(10, 2) NOT NULL,\n    PRIMARY KEY (order_id, product_id),\n    FOREIGN KEY (order_id) REFERENCES orders(order_id),\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id),\n    FOREIGN KEY (product_id) REFERENCES products(product_id)\n);\n\nCREATE TABLE shipments (\n    shipment_id VARCHAR PRIMARY KEY,\n    order_id VARCHAR NOT NULL,\n    carrier VARCHAR NOT NULL,\n    shipped_date DATE NOT NULL,\n    delivered_date DATE,\n    shipping_cost_cents INTEGER NOT NULL,\n    FOREIGN KEY (order_id) REFERENCES orders(order_id)\n);\n\nCREATE TABLE customer_profiles (\n    customer_id VARCHAR PRIMARY KEY,\n    signup_channel VARCHAR,\n    age INTEGER,\n    newsletter BOOLEAN NOT NULL,\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id)\n);\n\nQuestion: What percentage of each product category's revenue came from completed orders?\n\nPlan:\n1. Step 1: Identify the necessary tables and their relationships. Revenue is derived from order_items (quantity * unit_price). To filter by order status and link to product categories, join order_items.order_id \u2192 orders.order_id and order_items.product_id \u2192 products.product_id.\n2. Step 2: Define the population and order-status filter. The total population includes all orders. The 'completed orders' subset will be identified by orders.status. Before writing the final query, check the distinct values in orders.status to confirm which label (e.g., 'completed', 'delivered') correctly represents finished orders.\n3. Step 3: Specify the grouping level and aggregation. Group results by products.category. For each category, compute two aggregates: (a) total revenue = SUM(order_items.quantity * order_items.unit_price) across all orders, and (b) completed-order revenue = SUM(CASE WHEN orders.status = 'completed' THEN order_items.quantity * order_items.unit_price ELSE 0 END).\n4. Step 4: Calculate the percentage per category. For each product category, divide completed-order revenue by total revenue and multiply by 100 to get the share of revenue from completed orders.\n5. Step 5: Perform data quality checks before trusting results. Verify referential integrity (every order_id in order_items exists in orders, every product_id exists in products), check for NULLs in quantity/unit_price, ensure no negative values in revenue components, and confirm there are no duplicate order_item rows that would inflate revenue totals."
+        },
+        {
+          "role": "assistant",
+          "content": "",
+          "tool_calls": [
+            {
+              "id": "call-4960cdda-15e0-4a1d-9079-124eec20cdb7",
+              "type": "function",
+              "function": {
+                "name": "inspect_table",
+                "arguments": "{\"table_name\": \"orders\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call-4960cdda-15e0-4a1d-9079-124eec20cdb7",
+          "content": "{\"table\": \"orders\", \"row_count\": 6, \"columns\": {\"order_id\": {\"distinct\": 6, \"nulls\": 0}, \"customer_id\": {\"distinct\": 4, \"nulls\": 0}, \"order_date\": {\"distinct\": 6, \"nulls\": 0}, \"status\": {\"distinct\": 2, \"nulls\": 0}, \"sales_channel\": {\"distinct\": 3, \"nulls\": 0}}, \"sample_rows\": [{\"order_id\": \"O1001\", \"customer_id\": \"C001\", \"order_date\": \"2026-01-05\", \"status\": \"completed\", \"sales_channel\": \"online\"}, {\"order_id\": \"O1002\", \"customer_id\": \"C001\", \"order_date\": \"2026-01-10\", \"status\": \"completed\", \"sales_channel\": \"online\"}, {\"order_id\": \"O1003\", \"customer_id\": \"C002\", \"order_date\": \"2026-01-11\", \"status\": \"completed\", \"sales_channel\": \"retail\"}, {\"order_id\": \"O1004\", \"customer_id\": \"C003\", \"order_date\": \"2026-01-15\", \"status\": \"cancelled\", \"sales_channel\": \"online\"}, {\"order_id\": \"O1005\", \"customer_id\": \"C003\", \"order_date\": \"2026-01-20\", \"status\": \"completed\", \"sales_channel\": \"retail\"}]}"
+        },
+        {
+          "role": "assistant",
+          "content": "",
+          "tool_calls": [
+            {
+              "id": "call-3c3b09c1-9665-4178-b39c-e1a36299a633",
+              "type": "function",
+              "function": {
+                "name": "inspect_table",
+                "arguments": "{\"table_name\": \"order_items\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call-3c3b09c1-9665-4178-b39c-e1a36299a633",
+          "content": "{\"table\": \"order_items\", \"row_count\": 7, \"columns\": {\"order_id\": {\"distinct\": 6, \"nulls\": 0}, \"customer_id\": {\"distinct\": 4, \"nulls\": 0}, \"product_id\": {\"distinct\": 3, \"nulls\": 0}, \"quantity\": {\"distinct\": 4, \"nulls\": 0}, \"unit_price\": {\"distinct\": 3, \"nulls\": 0}}, \"sample_rows\": [{\"order_id\": \"O1001\", \"customer_id\": \"C001\", \"product_id\": \"P001\", \"quantity\": 2, \"unit_price\": 10.0}, {\"order_id\": \"O1001\", \"customer_id\": \"C001\", \"product_id\": \"P002\", \"quantity\": 1, \"unit_price\": 20.0}, {\"order_id\": \"O1002\", \"customer_id\": \"C001\", \"product_id\": \"P001\", \"quantity\": 1, \"unit_price\": 10.0}, {\"order_id\": \"O1003\", \"customer_id\": \"C002\", \"product_id\": \"P002\", \"quantity\": 3, \"unit_price\": 20.0}, {\"order_id\": \"O1004\", \"customer_id\": \"C003\", \"product_id\": \"P003\", \"quantity\": 1, \"unit_price\": 50.0}]}"
+        }
+      ],
+      "response": {
+        "role": "assistant",
+        "content": "",
+        "tool_calls": [
+          {
+            "id": "call-616623ec-8955-4ada-a4ac-4a0e82ff91e9",
+            "type": "function",
+            "function": {
+              "name": "inspect_table",
+              "arguments": "{\"table_name\": \"products\"}"
+            }
+          }
+        ]
+      },
+      "prompt_tokens": 2345,
+      "completion_tokens": 40,
+      "cost_usd": 0.0,
+      "latency_ms": 541.5,
+      "temperature": 0.0,
+      "error": null
+    },
+    {
+      "stage": "executor",
+      "messages": [
+        {
+          "role": "system",
+          "content": "You are a careful data analyst. You answer questions about a DuckDB database by writing SQL. You have tools to inspect the schema and data and to run read-only queries.\n\nFollow the plan. Inspect the data and run intermediate queries as needed, then run your final\nquery to see its result. When you are confident, call submit_answer with the final SQL, the\nanswer and your reasoning. Use the tools; do not guess values you can look up."
+        },
+        {
+          "role": "user",
+          "content": "Schema:\n-- Business definitions (shown to the LLM with the schema):\n-- * revenue = gross item revenue, SUM(order_items.quantity * order_items.unit_price), before discounts.\n-- * order_discounts lists discounts applied to an order; an order can have several.\n-- * a share or rate is a fraction between 0 and 1; a percentage is between 0 and 100.\n-- * money columns are in dollars unless the column name says otherwise (shipping_cost_cents is in cents).\n-- * an order can be split into several shipments; delivered_date is NULL while a shipment is in transit.\n-- * customer_profiles columns are NULL when the value was never recorded.\n\nCREATE TABLE customers (\n    customer_id VARCHAR PRIMARY KEY,\n    customer_name VARCHAR NOT NULL,\n    segment VARCHAR NOT NULL,\n    region VARCHAR NOT NULL\n);\n\nCREATE TABLE products (\n    product_id VARCHAR PRIMARY KEY,\n    product_name VARCHAR NOT NULL,\n    category VARCHAR NOT NULL\n);\n\nCREATE TABLE orders (\n    order_id VARCHAR PRIMARY KEY,\n    customer_id VARCHAR NOT NULL,\n    order_date DATE NOT NULL,\n    status VARCHAR NOT NULL,\n    sales_channel VARCHAR NOT NULL,\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id)\n);\n\nCREATE TABLE order_discounts (\n    discount_id VARCHAR PRIMARY KEY,\n    order_id VARCHAR NOT NULL,\n    discount_code VARCHAR NOT NULL,\n    discount_amount DECIMAL(10, 2) NOT NULL,\n    FOREIGN KEY (order_id) REFERENCES orders(order_id)\n);\n\nCREATE TABLE order_items (\n    order_id VARCHAR NOT NULL,\n    customer_id VARCHAR NOT NULL,\n    product_id VARCHAR NOT NULL,\n    quantity INTEGER NOT NULL,\n    unit_price DECIMAL(10, 2) NOT NULL,\n    PRIMARY KEY (order_id, product_id),\n    FOREIGN KEY (order_id) REFERENCES orders(order_id),\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id),\n    FOREIGN KEY (product_id) REFERENCES products(product_id)\n);\n\nCREATE TABLE shipments (\n    shipment_id VARCHAR PRIMARY KEY,\n    order_id VARCHAR NOT NULL,\n    carrier VARCHAR NOT NULL,\n    shipped_date DATE NOT NULL,\n    delivered_date DATE,\n    shipping_cost_cents INTEGER NOT NULL,\n    FOREIGN KEY (order_id) REFERENCES orders(order_id)\n);\n\nCREATE TABLE customer_profiles (\n    customer_id VARCHAR PRIMARY KEY,\n    signup_channel VARCHAR,\n    age INTEGER,\n    newsletter BOOLEAN NOT NULL,\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id)\n);\n\nQuestion: What percentage of each product category's revenue came from completed orders?\n\nPlan:\n1. Step 1: Identify the necessary tables and their relationships. Revenue is derived from order_items (quantity * unit_price). To filter by order status and link to product categories, join order_items.order_id \u2192 orders.order_id and order_items.product_id \u2192 products.product_id.\n2. Step 2: Define the population and order-status filter. The total population includes all orders. The 'completed orders' subset will be identified by orders.status. Before writing the final query, check the distinct values in orders.status to confirm which label (e.g., 'completed', 'delivered') correctly represents finished orders.\n3. Step 3: Specify the grouping level and aggregation. Group results by products.category. For each category, compute two aggregates: (a) total revenue = SUM(order_items.quantity * order_items.unit_price) across all orders, and (b) completed-order revenue = SUM(CASE WHEN orders.status = 'completed' THEN order_items.quantity * order_items.unit_price ELSE 0 END).\n4. Step 4: Calculate the percentage per category. For each product category, divide completed-order revenue by total revenue and multiply by 100 to get the share of revenue from completed orders.\n5. Step 5: Perform data quality checks before trusting results. Verify referential integrity (every order_id in order_items exists in orders, every product_id exists in products), check for NULLs in quantity/unit_price, ensure no negative values in revenue components, and confirm there are no duplicate order_item rows that would inflate revenue totals."
+        },
+        {
+          "role": "assistant",
+          "content": "",
+          "tool_calls": [
+            {
+              "id": "call-4960cdda-15e0-4a1d-9079-124eec20cdb7",
+              "type": "function",
+              "function": {
+                "name": "inspect_table",
+                "arguments": "{\"table_name\": \"orders\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call-4960cdda-15e0-4a1d-9079-124eec20cdb7",
+          "content": "{\"table\": \"orders\", \"row_count\": 6, \"columns\": {\"order_id\": {\"distinct\": 6, \"nulls\": 0}, \"customer_id\": {\"distinct\": 4, \"nulls\": 0}, \"order_date\": {\"distinct\": 6, \"nulls\": 0}, \"status\": {\"distinct\": 2, \"nulls\": 0}, \"sales_channel\": {\"distinct\": 3, \"nulls\": 0}}, \"sample_rows\": [{\"order_id\": \"O1001\", \"customer_id\": \"C001\", \"order_date\": \"2026-01-05\", \"status\": \"completed\", \"sales_channel\": \"online\"}, {\"order_id\": \"O1002\", \"customer_id\": \"C001\", \"order_date\": \"2026-01-10\", \"status\": \"completed\", \"sales_channel\": \"online\"}, {\"order_id\": \"O1003\", \"customer_id\": \"C002\", \"order_date\": \"2026-01-11\", \"status\": \"completed\", \"sales_channel\": \"retail\"}, {\"order_id\": \"O1004\", \"customer_id\": \"C003\", \"order_date\": \"2026-01-15\", \"status\": \"cancelled\", \"sales_channel\": \"online\"}, {\"order_id\": \"O1005\", \"customer_id\": \"C003\", \"order_date\": \"2026-01-20\", \"status\": \"completed\", \"sales_channel\": \"retail\"}]}"
+        },
+        {
+          "role": "assistant",
+          "content": "",
+          "tool_calls": [
+            {
+              "id": "call-3c3b09c1-9665-4178-b39c-e1a36299a633",
+              "type": "function",
+              "function": {
+                "name": "inspect_table",
+                "arguments": "{\"table_name\": \"order_items\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call-3c3b09c1-9665-4178-b39c-e1a36299a633",
+          "content": "{\"table\": \"order_items\", \"row_count\": 7, \"columns\": {\"order_id\": {\"distinct\": 6, \"nulls\": 0}, \"customer_id\": {\"distinct\": 4, \"nulls\": 0}, \"product_id\": {\"distinct\": 3, \"nulls\": 0}, \"quantity\": {\"distinct\": 4, \"nulls\": 0}, \"unit_price\": {\"distinct\": 3, \"nulls\": 0}}, \"sample_rows\": [{\"order_id\": \"O1001\", \"customer_id\": \"C001\", \"product_id\": \"P001\", \"quantity\": 2, \"unit_price\": 10.0}, {\"order_id\": \"O1001\", \"customer_id\": \"C001\", \"product_id\": \"P002\", \"quantity\": 1, \"unit_price\": 20.0}, {\"order_id\": \"O1002\", \"customer_id\": \"C001\", \"product_id\": \"P001\", \"quantity\": 1, \"unit_price\": 10.0}, {\"order_id\": \"O1003\", \"customer_id\": \"C002\", \"product_id\": \"P002\", \"quantity\": 3, \"unit_price\": 20.0}, {\"order_id\": \"O1004\", \"customer_id\": \"C003\", \"product_id\": \"P003\", \"quantity\": 1, \"unit_price\": 50.0}]}"
+        },
+        {
+          "role": "assistant",
+          "content": "",
+          "tool_calls": [
+            {
+              "id": "call-616623ec-8955-4ada-a4ac-4a0e82ff91e9",
+              "type": "function",
+              "function": {
+                "name": "inspect_table",
+                "arguments": "{\"table_name\": \"products\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call-616623ec-8955-4ada-a4ac-4a0e82ff91e9",
+          "content": "{\"table\": \"products\", \"row_count\": 3, \"columns\": {\"product_id\": {\"distinct\": 3, \"nulls\": 0}, \"product_name\": {\"distinct\": 3, \"nulls\": 0}, \"category\": {\"distinct\": 2, \"nulls\": 0}}, \"sample_rows\": [{\"product_id\": \"P001\", \"product_name\": \"Widget A\", \"category\": \"Hardware\"}, {\"product_id\": \"P002\", \"product_name\": \"Widget B\", \"category\": \"Hardware\"}, {\"product_id\": \"P003\", \"product_name\": \"Gadget C\", \"category\": \"Accessories\"}]}"
+        }
+      ],
+      "response": {
+        "role": "assistant",
+        "content": "",
+        "tool_calls": [
+          {
+            "id": "call-a79e68a8-ffef-4c37-8433-16cfec104d4c",
+            "type": "function",
+            "function": {
+              "name": "inspect_table",
+              "arguments": "{\"table_name\": \"order_discounts\"}"
+            }
+          }
+        ]
+      },
+      "prompt_tokens": 2541,
+      "completion_tokens": 207,
+      "cost_usd": 0.0,
+      "latency_ms": 3389.9,
+      "temperature": 0.0,
+      "error": null
+    },
+    {
+      "stage": "executor",
+      "messages": [
+        {
+          "role": "system",
+          "content": "You are a careful data analyst. You answer questions about a DuckDB database by writing SQL. You have tools to inspect the schema and data and to run read-only queries.\n\nFollow the plan. Inspect the data and run intermediate queries as needed, then run your final\nquery to see its result. When you are confident, call submit_answer with the final SQL, the\nanswer and your reasoning. Use the tools; do not guess values you can look up."
+        },
+        {
+          "role": "user",
+          "content": "Schema:\n-- Business definitions (shown to the LLM with the schema):\n-- * revenue = gross item revenue, SUM(order_items.quantity * order_items.unit_price), before discounts.\n-- * order_discounts lists discounts applied to an order; an order can have several.\n-- * a share or rate is a fraction between 0 and 1; a percentage is between 0 and 100.\n-- * money columns are in dollars unless the column name says otherwise (shipping_cost_cents is in cents).\n-- * an order can be split into several shipments; delivered_date is NULL while a shipment is in transit.\n-- * customer_profiles columns are NULL when the value was never recorded.\n\nCREATE TABLE customers (\n    customer_id VARCHAR PRIMARY KEY,\n    customer_name VARCHAR NOT NULL,\n    segment VARCHAR NOT NULL,\n    region VARCHAR NOT NULL\n);\n\nCREATE TABLE products (\n    product_id VARCHAR PRIMARY KEY,\n    product_name VARCHAR NOT NULL,\n    category VARCHAR NOT NULL\n);\n\nCREATE TABLE orders (\n    order_id VARCHAR PRIMARY KEY,\n    customer_id VARCHAR NOT NULL,\n    order_date DATE NOT NULL,\n    status VARCHAR NOT NULL,\n    sales_channel VARCHAR NOT NULL,\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id)\n);\n\nCREATE TABLE order_discounts (\n    discount_id VARCHAR PRIMARY KEY,\n    order_id VARCHAR NOT NULL,\n    discount_code VARCHAR NOT NULL,\n    discount_amount DECIMAL(10, 2) NOT NULL,\n    FOREIGN KEY (order_id) REFERENCES orders(order_id)\n);\n\nCREATE TABLE order_items (\n    order_id VARCHAR NOT NULL,\n    customer_id VARCHAR NOT NULL,\n    product_id VARCHAR NOT NULL,\n    quantity INTEGER NOT NULL,\n    unit_price DECIMAL(10, 2) NOT NULL,\n    PRIMARY KEY (order_id, product_id),\n    FOREIGN KEY (order_id) REFERENCES orders(order_id),\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id),\n    FOREIGN KEY (product_id) REFERENCES products(product_id)\n);\n\nCREATE TABLE shipments (\n    shipment_id VARCHAR PRIMARY KEY,\n    order_id VARCHAR NOT NULL,\n    carrier VARCHAR NOT NULL,\n    shipped_date DATE NOT NULL,\n    delivered_date DATE,\n    shipping_cost_cents INTEGER NOT NULL,\n    FOREIGN KEY (order_id) REFERENCES orders(order_id)\n);\n\nCREATE TABLE customer_profiles (\n    customer_id VARCHAR PRIMARY KEY,\n    signup_channel VARCHAR,\n    age INTEGER,\n    newsletter BOOLEAN NOT NULL,\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id)\n);\n\nQuestion: What percentage of each product category's revenue came from completed orders?\n\nPlan:\n1. Step 1: Identify the necessary tables and their relationships. Revenue is derived from order_items (quantity * unit_price). To filter by order status and link to product categories, join order_items.order_id \u2192 orders.order_id and order_items.product_id \u2192 products.product_id.\n2. Step 2: Define the population and order-status filter. The total population includes all orders. The 'completed orders' subset will be identified by orders.status. Before writing the final query, check the distinct values in orders.status to confirm which label (e.g., 'completed', 'delivered') correctly represents finished orders.\n3. Step 3: Specify the grouping level and aggregation. Group results by products.category. For each category, compute two aggregates: (a) total revenue = SUM(order_items.quantity * order_items.unit_price) across all orders, and (b) completed-order revenue = SUM(CASE WHEN orders.status = 'completed' THEN order_items.quantity * order_items.unit_price ELSE 0 END).\n4. Step 4: Calculate the percentage per category. For each product category, divide completed-order revenue by total revenue and multiply by 100 to get the share of revenue from completed orders.\n5. Step 5: Perform data quality checks before trusting results. Verify referential integrity (every order_id in order_items exists in orders, every product_id exists in products), check for NULLs in quantity/unit_price, ensure no negative values in revenue components, and confirm there are no duplicate order_item rows that would inflate revenue totals."
+        },
+        {
+          "role": "assistant",
+          "content": "",
+          "tool_calls": [
+            {
+              "id": "call-4960cdda-15e0-4a1d-9079-124eec20cdb7",
+              "type": "function",
+              "function": {
+                "name": "inspect_table",
+                "arguments": "{\"table_name\": \"orders\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call-4960cdda-15e0-4a1d-9079-124eec20cdb7",
+          "content": "{\"table\": \"orders\", \"row_count\": 6, \"columns\": {\"order_id\": {\"distinct\": 6, \"nulls\": 0}, \"customer_id\": {\"distinct\": 4, \"nulls\": 0}, \"order_date\": {\"distinct\": 6, \"nulls\": 0}, \"status\": {\"distinct\": 2, \"nulls\": 0}, \"sales_channel\": {\"distinct\": 3, \"nulls\": 0}}, \"sample_rows\": [{\"order_id\": \"O1001\", \"customer_id\": \"C001\", \"order_date\": \"2026-01-05\", \"status\": \"completed\", \"sales_channel\": \"online\"}, {\"order_id\": \"O1002\", \"customer_id\": \"C001\", \"order_date\": \"2026-01-10\", \"status\": \"completed\", \"sales_channel\": \"online\"}, {\"order_id\": \"O1003\", \"customer_id\": \"C002\", \"order_date\": \"2026-01-11\", \"status\": \"completed\", \"sales_channel\": \"retail\"}, {\"order_id\": \"O1004\", \"customer_id\": \"C003\", \"order_date\": \"2026-01-15\", \"status\": \"cancelled\", \"sales_channel\": \"online\"}, {\"order_id\": \"O1005\", \"customer_id\": \"C003\", \"order_date\": \"2026-01-20\", \"status\": \"completed\", \"sales_channel\": \"retail\"}]}"
+        },
+        {
+          "role": "assistant",
+          "content": "",
+          "tool_calls": [
+            {
+              "id": "call-3c3b09c1-9665-4178-b39c-e1a36299a633",
+              "type": "function",
+              "function": {
+                "name": "inspect_table",
+                "arguments": "{\"table_name\": \"order_items\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call-3c3b09c1-9665-4178-b39c-e1a36299a633",
+          "content": "{\"table\": \"order_items\", \"row_count\": 7, \"columns\": {\"order_id\": {\"distinct\": 6, \"nulls\": 0}, \"customer_id\": {\"distinct\": 4, \"nulls\": 0}, \"product_id\": {\"distinct\": 3, \"nulls\": 0}, \"quantity\": {\"distinct\": 4, \"nulls\": 0}, \"unit_price\": {\"distinct\": 3, \"nulls\": 0}}, \"sample_rows\": [{\"order_id\": \"O1001\", \"customer_id\": \"C001\", \"product_id\": \"P001\", \"quantity\": 2, \"unit_price\": 10.0}, {\"order_id\": \"O1001\", \"customer_id\": \"C001\", \"product_id\": \"P002\", \"quantity\": 1, \"unit_price\": 20.0}, {\"order_id\": \"O1002\", \"customer_id\": \"C001\", \"product_id\": \"P001\", \"quantity\": 1, \"unit_price\": 10.0}, {\"order_id\": \"O1003\", \"customer_id\": \"C002\", \"product_id\": \"P002\", \"quantity\": 3, \"unit_price\": 20.0}, {\"order_id\": \"O1004\", \"customer_id\": \"C003\", \"product_id\": \"P003\", \"quantity\": 1, \"unit_price\": 50.0}]}"
+        },
+        {
+          "role": "assistant",
+          "content": "",
+          "tool_calls": [
+            {
+              "id": "call-616623ec-8955-4ada-a4ac-4a0e82ff91e9",
+              "type": "function",
+              "function": {
+                "name": "inspect_table",
+                "arguments": "{\"table_name\": \"products\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call-616623ec-8955-4ada-a4ac-4a0e82ff91e9",
+          "content": "{\"table\": \"products\", \"row_count\": 3, \"columns\": {\"product_id\": {\"distinct\": 3, \"nulls\": 0}, \"product_name\": {\"distinct\": 3, \"nulls\": 0}, \"category\": {\"distinct\": 2, \"nulls\": 0}}, \"sample_rows\": [{\"product_id\": \"P001\", \"product_name\": \"Widget A\", \"category\": \"Hardware\"}, {\"product_id\": \"P002\", \"product_name\": \"Widget B\", \"category\": \"Hardware\"}, {\"product_id\": \"P003\", \"product_name\": \"Gadget C\", \"category\": \"Accessories\"}]}"
+        },
+        {
+          "role": "assistant",
+          "content": "",
+          "tool_calls": [
+            {
+              "id": "call-a79e68a8-ffef-4c37-8433-16cfec104d4c",
+              "type": "function",
+              "function": {
+                "name": "inspect_table",
+                "arguments": "{\"table_name\": \"order_discounts\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call-a79e68a8-ffef-4c37-8433-16cfec104d4c",
+          "content": "{\"table\": \"order_discounts\", \"row_count\": 4, \"columns\": {\"discount_id\": {\"distinct\": 4, \"nulls\": 0}, \"order_id\": {\"distinct\": 3, \"nulls\": 0}, \"discount_code\": {\"distinct\": 4, \"nulls\": 0}, \"discount_amount\": {\"distinct\": 4, \"nulls\": 0}}, \"sample_rows\": [{\"discount_id\": \"D001\", \"order_id\": \"O1001\", \"discount_code\": \"WELCOME\", \"discount_amount\": 5.0}, {\"discount_id\": \"D002\", \"order_id\": \"O1001\", \"discount_code\": \"BUNDLE\", \"discount_amount\": 2.0}, {\"discount_id\": \"D003\", \"order_id\": \"O1005\", \"discount_code\": \"LOYALTY\", \"discount_amount\": 10.0}, {\"discount_id\": \"D004\", \"order_id\": \"O1006\", \"discount_code\": \"PARTNER\", \"discount_amount\": 4.0}]}"
+        }
+      ],
+      "response": {
+        "role": "assistant",
+        "content": "Now I have a clear picture of the data. Let me verify the categories and write the final query.\n",
+        "tool_calls": [
+          {
+            "id": "call-c931fdaf-fdb6-4ed7-b52b-ef82b902915c",
+            "type": "function",
+            "function": {
+              "name": "run_sql",
+              "arguments": "{\"query\": \"SELECT \\n    p.category,\\n    SUM(oi.quantity * oi.unit_price) AS total_revenue,\\n    SUM(CASE WHEN o.status = 'completed' THEN oi.quantity * oi.unit_price ELSE 0 END) AS completed_revenue,\\n    ROUND(\\n        SUM(CASE WHEN o.status = 'completed' THEN oi.quantity * oi.unit_price ELSE 0 END) \\n        / NULLIF(SUM(oi.quantity * oi.unit_price), 0) * 100, \\n        2\\n    ) AS pct_completed\\nFROM order_items oi\\nJOIN orders o ON oi.order_id = o.order_id\\nJOIN products p ON oi.product_id = p.product_id\\nGROUP BY p.category\\nORDER BY p.category;\"}"
+            }
+          }
+        ]
+      },
+      "prompt_tokens": 2842,
+      "completion_tokens": 415,
+      "cost_usd": 0.0,
+      "latency_ms": 2748.1,
+      "temperature": 0.0,
+      "error": null
+    },
+    {
+      "stage": "executor",
+      "messages": [
+        {
+          "role": "system",
+          "content": "You are a careful data analyst. You answer questions about a DuckDB database by writing SQL. You have tools to inspect the schema and data and to run read-only queries.\n\nFollow the plan. Inspect the data and run intermediate queries as needed, then run your final\nquery to see its result. When you are confident, call submit_answer with the final SQL, the\nanswer and your reasoning. Use the tools; do not guess values you can look up."
+        },
+        {
+          "role": "user",
+          "content": "Schema:\n-- Business definitions (shown to the LLM with the schema):\n-- * revenue = gross item revenue, SUM(order_items.quantity * order_items.unit_price), before discounts.\n-- * order_discounts lists discounts applied to an order; an order can have several.\n-- * a share or rate is a fraction between 0 and 1; a percentage is between 0 and 100.\n-- * money columns are in dollars unless the column name says otherwise (shipping_cost_cents is in cents).\n-- * an order can be split into several shipments; delivered_date is NULL while a shipment is in transit.\n-- * customer_profiles columns are NULL when the value was never recorded.\n\nCREATE TABLE customers (\n    customer_id VARCHAR PRIMARY KEY,\n    customer_name VARCHAR NOT NULL,\n    segment VARCHAR NOT NULL,\n    region VARCHAR NOT NULL\n);\n\nCREATE TABLE products (\n    product_id VARCHAR PRIMARY KEY,\n    product_name VARCHAR NOT NULL,\n    category VARCHAR NOT NULL\n);\n\nCREATE TABLE orders (\n    order_id VARCHAR PRIMARY KEY,\n    customer_id VARCHAR NOT NULL,\n    order_date DATE NOT NULL,\n    status VARCHAR NOT NULL,\n    sales_channel VARCHAR NOT NULL,\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id)\n);\n\nCREATE TABLE order_discounts (\n    discount_id VARCHAR PRIMARY KEY,\n    order_id VARCHAR NOT NULL,\n    discount_code VARCHAR NOT NULL,\n    discount_amount DECIMAL(10, 2) NOT NULL,\n    FOREIGN KEY (order_id) REFERENCES orders(order_id)\n);\n\nCREATE TABLE order_items (\n    order_id VARCHAR NOT NULL,\n    customer_id VARCHAR NOT NULL,\n    product_id VARCHAR NOT NULL,\n    quantity INTEGER NOT NULL,\n    unit_price DECIMAL(10, 2) NOT NULL,\n    PRIMARY KEY (order_id, product_id),\n    FOREIGN KEY (order_id) REFERENCES orders(order_id),\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id),\n    FOREIGN KEY (product_id) REFERENCES products(product_id)\n);\n\nCREATE TABLE shipments (\n    shipment_id VARCHAR PRIMARY KEY,\n    order_id VARCHAR NOT NULL,\n    carrier VARCHAR NOT NULL,\n    shipped_date DATE NOT NULL,\n    delivered_date DATE,\n    shipping_cost_cents INTEGER NOT NULL,\n    FOREIGN KEY (order_id) REFERENCES orders(order_id)\n);\n\nCREATE TABLE customer_profiles (\n    customer_id VARCHAR PRIMARY KEY,\n    signup_channel VARCHAR,\n    age INTEGER,\n    newsletter BOOLEAN NOT NULL,\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id)\n);\n\nQuestion: What percentage of each product category's revenue came from completed orders?\n\nPlan:\n1. Step 1: Identify the necessary tables and their relationships. Revenue is derived from order_items (quantity * unit_price). To filter by order status and link to product categories, join order_items.order_id \u2192 orders.order_id and order_items.product_id \u2192 products.product_id.\n2. Step 2: Define the population and order-status filter. The total population includes all orders. The 'completed orders' subset will be identified by orders.status. Before writing the final query, check the distinct values in orders.status to confirm which label (e.g., 'completed', 'delivered') correctly represents finished orders.\n3. Step 3: Specify the grouping level and aggregation. Group results by products.category. For each category, compute two aggregates: (a) total revenue = SUM(order_items.quantity * order_items.unit_price) across all orders, and (b) completed-order revenue = SUM(CASE WHEN orders.status = 'completed' THEN order_items.quantity * order_items.unit_price ELSE 0 END).\n4. Step 4: Calculate the percentage per category. For each product category, divide completed-order revenue by total revenue and multiply by 100 to get the share of revenue from completed orders.\n5. Step 5: Perform data quality checks before trusting results. Verify referential integrity (every order_id in order_items exists in orders, every product_id exists in products), check for NULLs in quantity/unit_price, ensure no negative values in revenue components, and confirm there are no duplicate order_item rows that would inflate revenue totals."
+        },
+        {
+          "role": "assistant",
+          "content": "",
+          "tool_calls": [
+            {
+              "id": "call-4960cdda-15e0-4a1d-9079-124eec20cdb7",
+              "type": "function",
+              "function": {
+                "name": "inspect_table",
+                "arguments": "{\"table_name\": \"orders\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call-4960cdda-15e0-4a1d-9079-124eec20cdb7",
+          "content": "{\"table\": \"orders\", \"row_count\": 6, \"columns\": {\"order_id\": {\"distinct\": 6, \"nulls\": 0}, \"customer_id\": {\"distinct\": 4, \"nulls\": 0}, \"order_date\": {\"distinct\": 6, \"nulls\": 0}, \"status\": {\"distinct\": 2, \"nulls\": 0}, \"sales_channel\": {\"distinct\": 3, \"nulls\": 0}}, \"sample_rows\": [{\"order_id\": \"O1001\", \"customer_id\": \"C001\", \"order_date\": \"2026-01-05\", \"status\": \"completed\", \"sales_channel\": \"online\"}, {\"order_id\": \"O1002\", \"customer_id\": \"C001\", \"order_date\": \"2026-01-10\", \"status\": \"completed\", \"sales_channel\": \"online\"}, {\"order_id\": \"O1003\", \"customer_id\": \"C002\", \"order_date\": \"2026-01-11\", \"status\": \"completed\", \"sales_channel\": \"retail\"}, {\"order_id\": \"O1004\", \"customer_id\": \"C003\", \"order_date\": \"2026-01-15\", \"status\": \"cancelled\", \"sales_channel\": \"online\"}, {\"order_id\": \"O1005\", \"customer_id\": \"C003\", \"order_date\": \"2026-01-20\", \"status\": \"completed\", \"sales_channel\": \"retail\"}]}"
+        },
+        {
+          "role": "assistant",
+          "content": "",
+          "tool_calls": [
+            {
+              "id": "call-3c3b09c1-9665-4178-b39c-e1a36299a633",
+              "type": "function",
+              "function": {
+                "name": "inspect_table",
+                "arguments": "{\"table_name\": \"order_items\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call-3c3b09c1-9665-4178-b39c-e1a36299a633",
+          "content": "{\"table\": \"order_items\", \"row_count\": 7, \"columns\": {\"order_id\": {\"distinct\": 6, \"nulls\": 0}, \"customer_id\": {\"distinct\": 4, \"nulls\": 0}, \"product_id\": {\"distinct\": 3, \"nulls\": 0}, \"quantity\": {\"distinct\": 4, \"nulls\": 0}, \"unit_price\": {\"distinct\": 3, \"nulls\": 0}}, \"sample_rows\": [{\"order_id\": \"O1001\", \"customer_id\": \"C001\", \"product_id\": \"P001\", \"quantity\": 2, \"unit_price\": 10.0}, {\"order_id\": \"O1001\", \"customer_id\": \"C001\", \"product_id\": \"P002\", \"quantity\": 1, \"unit_price\": 20.0}, {\"order_id\": \"O1002\", \"customer_id\": \"C001\", \"product_id\": \"P001\", \"quantity\": 1, \"unit_price\": 10.0}, {\"order_id\": \"O1003\", \"customer_id\": \"C002\", \"product_id\": \"P002\", \"quantity\": 3, \"unit_price\": 20.0}, {\"order_id\": \"O1004\", \"customer_id\": \"C003\", \"product_id\": \"P003\", \"quantity\": 1, \"unit_price\": 50.0}]}"
+        },
+        {
+          "role": "assistant",
+          "content": "",
+          "tool_calls": [
+            {
+              "id": "call-616623ec-8955-4ada-a4ac-4a0e82ff91e9",
+              "type": "function",
+              "function": {
+                "name": "inspect_table",
+                "arguments": "{\"table_name\": \"products\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call-616623ec-8955-4ada-a4ac-4a0e82ff91e9",
+          "content": "{\"table\": \"products\", \"row_count\": 3, \"columns\": {\"product_id\": {\"distinct\": 3, \"nulls\": 0}, \"product_name\": {\"distinct\": 3, \"nulls\": 0}, \"category\": {\"distinct\": 2, \"nulls\": 0}}, \"sample_rows\": [{\"product_id\": \"P001\", \"product_name\": \"Widget A\", \"category\": \"Hardware\"}, {\"product_id\": \"P002\", \"product_name\": \"Widget B\", \"category\": \"Hardware\"}, {\"product_id\": \"P003\", \"product_name\": \"Gadget C\", \"category\": \"Accessories\"}]}"
+        },
+        {
+          "role": "assistant",
+          "content": "",
+          "tool_calls": [
+            {
+              "id": "call-a79e68a8-ffef-4c37-8433-16cfec104d4c",
+              "type": "function",
+              "function": {
+                "name": "inspect_table",
+                "arguments": "{\"table_name\": \"order_discounts\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call-a79e68a8-ffef-4c37-8433-16cfec104d4c",
+          "content": "{\"table\": \"order_discounts\", \"row_count\": 4, \"columns\": {\"discount_id\": {\"distinct\": 4, \"nulls\": 0}, \"order_id\": {\"distinct\": 3, \"nulls\": 0}, \"discount_code\": {\"distinct\": 4, \"nulls\": 0}, \"discount_amount\": {\"distinct\": 4, \"nulls\": 0}}, \"sample_rows\": [{\"discount_id\": \"D001\", \"order_id\": \"O1001\", \"discount_code\": \"WELCOME\", \"discount_amount\": 5.0}, {\"discount_id\": \"D002\", \"order_id\": \"O1001\", \"discount_code\": \"BUNDLE\", \"discount_amount\": 2.0}, {\"discount_id\": \"D003\", \"order_id\": \"O1005\", \"discount_code\": \"LOYALTY\", \"discount_amount\": 10.0}, {\"discount_id\": \"D004\", \"order_id\": \"O1006\", \"discount_code\": \"PARTNER\", \"discount_amount\": 4.0}]}"
+        },
+        {
+          "role": "assistant",
+          "content": "Now I have a clear picture of the data. Let me verify the categories and write the final query.\n",
+          "tool_calls": [
+            {
+              "id": "call-c931fdaf-fdb6-4ed7-b52b-ef82b902915c",
+              "type": "function",
+              "function": {
+                "name": "run_sql",
+                "arguments": "{\"query\": \"SELECT \\n    p.category,\\n    SUM(oi.quantity * oi.unit_price) AS total_revenue,\\n    SUM(CASE WHEN o.status = 'completed' THEN oi.quantity * oi.unit_price ELSE 0 END) AS completed_revenue,\\n    ROUND(\\n        SUM(CASE WHEN o.status = 'completed' THEN oi.quantity * oi.unit_price ELSE 0 END) \\n        / NULLIF(SUM(oi.quantity * oi.unit_price), 0) * 100, \\n        2\\n    ) AS pct_completed\\nFROM order_items oi\\nJOIN orders o ON oi.order_id = o.order_id\\nJOIN products p ON oi.product_id = p.product_id\\nGROUP BY p.category\\nORDER BY p.category;\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call-c931fdaf-fdb6-4ed7-b52b-ef82b902915c",
+          "content": "{\"columns\": [\"category\", \"total_revenue\", \"completed_revenue\", \"pct_completed\"], \"rows\": [{\"category\": \"Accessories\", \"total_revenue\": 150.0, \"completed_revenue\": 100.0, \"pct_completed\": 66.67}, {\"category\": \"Hardware\", \"total_revenue\": 150.0, \"completed_revenue\": 150.0, \"pct_completed\": 100.0}], \"row_count\": 2, \"truncated\": false}"
+        }
+      ],
+      "response": {
+        "role": "assistant",
+        "content": "",
+        "tool_calls": [
+          {
+            "id": "call-6f90a13e-5641-40e1-8d3e-bb8cf389f0e9",
+            "type": "function",
+            "function": {
+              "name": "submit_answer",
+              "arguments": "{\"sql\": \"SELECT \\n    p.category,\\n    SUM(oi.quantity * oi.unit_price) AS total_revenue,\\n    SUM(CASE WHEN o.status = 'completed' THEN oi.quantity * oi.unit_price ELSE 0 END) AS completed_revenue,\\n    ROUND(\\n        SUM(CASE WHEN o.status = 'completed' THEN oi.quantity * oi.unit_price ELSE 0 END) \\n        / NULLIF(SUM(oi.quantity * oi.unit_price), 0) * 100, \\n        2\\n    ) AS pct_completed\\nFROM order_items oi\\nJOIN orders o ON oi.order_id = o.order_id\\nJOIN products p ON oi.product_id = p.product_id\\nGROUP BY p.category\\nORDER BY p.category;\", \"answer\": \"Accessories: 66.67%, Hardware: 100.00%\", \"reasoning\": \"The query joins order_items to orders (to filter by status) and to products (to get category). For each product category, it computes total revenue across all orders and completed-order revenue (only orders with status='completed'). The percentage is completed_revenue / total_revenue * 100. Results: Accessories category has $150 total revenue, $100 from completed orders \u2192 66.67%; Hardware category has $150 total revenue, all $150 from completed orders \u2192 100.00%.\"}"
+            }
+          }
+        ]
+      },
+      "prompt_tokens": 3196,
+      "completion_tokens": 989,
+      "cost_usd": 0.0,
+      "latency_ms": 6074.1,
+      "temperature": 0.0,
+      "error": null
+    }
+  ],
+  "totals": {
+    "llm_calls": 7,
+    "prompt_tokens": 15104,
+    "completion_tokens": 3353,
+    "cost_usd": 0.0,
+    "llm_latency_ms": 38236.3
+  }
+}

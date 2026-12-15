@@ -1,0 +1,585 @@
+{
+  "case_id": "case_023_delivered_as_of",
+  "mode": "critique_given_tools",
+  "model": "nim-step-5",
+  "model_id": "stepfun-ai/step-5-preview",
+  "question": "Of the completed orders placed on or before 2026-01-15, what share had been delivered by 2026-01-15?",
+  "reviewed_sql": "SELECT AVG(CASE WHEN EXISTS (SELECT 1 FROM shipments s WHERE s.order_id = o.order_id AND s.delivered_date IS NOT NULL) THEN 1.0 ELSE 0.0 END) AS delivered_share FROM orders o WHERE o.status = 'completed' AND o.order_date <= DATE '2026-01-15';",
+  "output": {
+    "flagged": true,
+    "verdict": "incorrect",
+    "issues": [
+      {
+        "description": "The delivery test ignores the 2026-01-15 cutoff: it counts any non-NULL delivered_date, so an order delivered after the cutoff is counted as delivered. Order O1003 was delivered 2026-01-20 but is counted as delivered.",
+        "evidence": "O1003 (completed, ordered 2026-01-11) has delivered_date 2026-01-20; the query's EXISTS only checks delivered_date IS NOT NULL, so it is included, giving 2/3 = 0.6667 instead of 1/3 = 0.3333."
+      }
+    ],
+    "explanation": "The population filter (status='completed', order_date <= 2026-01-15) is correct, but 'delivered by 2026-01-15' requires delivered_date <= DATE '2026-01-15', not merely non-NULL. The correct share is 1/3 (only O1001).",
+    "revised_sql": "SELECT AVG(CASE WHEN EXISTS (SELECT 1 FROM shipments s WHERE s.order_id = o.order_id AND s.delivered_date IS NOT NULL AND s.delivered_date <= DATE '2026-01-15') THEN 1.0 ELSE 0.0 END) AS delivered_share FROM orders o WHERE o.status = 'completed' AND o.order_date <= DATE '2026-01-15';",
+    "confidence": 0.95,
+    "reviewed_execution": {
+      "columns": [
+        "delivered_share"
+      ],
+      "rows": [
+        {
+          "delivered_share": 0.6666666666666666
+        }
+      ],
+      "row_count": 1,
+      "truncated": false
+    },
+    "trace": [
+      {
+        "role": "critic",
+        "tool": "run_sql",
+        "arguments": {
+          "query": "SELECT COUNT(*) AS completed_orders_before_cutoff FROM orders o WHERE o.status='completed' AND o.order_date <= DATE '2026-01-15'"
+        },
+        "result": {
+          "columns": [
+            "completed_orders_before_cutoff"
+          ],
+          "rows": [
+            {
+              "completed_orders_before_cutoff": 3
+            }
+          ],
+          "row_count": 1,
+          "truncated": false
+        },
+        "latency_ms": 3.7
+      },
+      {
+        "role": "critic",
+        "tool": "run_sql",
+        "arguments": {
+          "query": "SELECT COUNT(*) AS shipments_after_cutoff FROM shipments s JOIN orders o ON o.order_id=s.order_id WHERE o.status='completed' AND o.order_date <= DATE '2026-01-15' AND s.delivered_date > DATE '2026-01-15'"
+        },
+        "result": {
+          "columns": [
+            "shipments_after_cutoff"
+          ],
+          "rows": [
+            {
+              "shipments_after_cutoff": 1
+            }
+          ],
+          "row_count": 1,
+          "truncated": false
+        },
+        "latency_ms": 5.9
+      },
+      {
+        "role": "critic",
+        "tool": "run_sql",
+        "arguments": {
+          "query": "SELECT COUNT(*) AS orders_with_multiple_shipments FROM (SELECT order_id, COUNT(*) AS n FROM shipments GROUP BY order_id HAVING COUNT(*)>1)"
+        },
+        "result": {
+          "columns": [
+            "orders_with_multiple_shipments"
+          ],
+          "rows": [
+            {
+              "orders_with_multiple_shipments": 1
+            }
+          ],
+          "row_count": 1,
+          "truncated": false
+        },
+        "latency_ms": 5.1
+      },
+      {
+        "role": "critic",
+        "tool": "run_sql",
+        "arguments": {
+          "query": "SELECT o.order_id, o.order_date, o.status, COUNT(s.shipment_id) AS n_shipments, COUNT(s.delivered_date) AS n_delivered, MIN(s.delivered_date) AS min_delivered, MAX(s.delivered_date) AS max_delivered FROM orders o LEFT JOIN shipments s ON s.order_id=o.order_id WHERE o.status='completed' AND o.order_date <= DATE '2026-01-15' GROUP BY o.order_id, o.order_date, o.status ORDER BY o.order_date"
+        },
+        "result": {
+          "columns": [
+            "order_id",
+            "order_date",
+            "status",
+            "n_shipments",
+            "n_delivered",
+            "min_delivered",
+            "max_delivered"
+          ],
+          "rows": [
+            {
+              "order_id": "O1001",
+              "order_date": "2026-01-05",
+              "status": "completed",
+              "n_shipments": 1,
+              "n_delivered": 1,
+              "min_delivered": "2026-01-09",
+              "max_delivered": "2026-01-09"
+            },
+            {
+              "order_id": "O1002",
+              "order_date": "2026-01-10",
+              "status": "completed",
+              "n_shipments": 1,
+              "n_delivered": 0,
+              "min_delivered": null,
+              "max_delivered": null
+            },
+            {
+              "order_id": "O1003",
+              "order_date": "2026-01-11",
+              "status": "completed",
+              "n_shipments": 1,
+              "n_delivered": 1,
+              "min_delivered": "2026-01-20",
+              "max_delivered": "2026-01-20"
+            }
+          ],
+          "row_count": 3,
+          "truncated": false
+        },
+        "latency_ms": 13.3
+      },
+      {
+        "role": "critic",
+        "tool": "run_sql",
+        "arguments": {
+          "query": "SELECT o.order_id, o.order_date, o.status, s.shipment_id, s.shipped_date, s.delivered_date FROM orders o LEFT JOIN shipments s ON s.order_id=o.order_id WHERE o.status='completed' AND o.order_date <= DATE '2026-01-15' ORDER BY o.order_id, s.shipment_id"
+        },
+        "result": {
+          "columns": [
+            "order_id",
+            "order_date",
+            "status",
+            "shipment_id",
+            "shipped_date",
+            "delivered_date"
+          ],
+          "rows": [
+            {
+              "order_id": "O1001",
+              "order_date": "2026-01-05",
+              "status": "completed",
+              "shipment_id": "S01",
+              "shipped_date": "2026-01-06",
+              "delivered_date": "2026-01-09"
+            },
+            {
+              "order_id": "O1002",
+              "order_date": "2026-01-10",
+              "status": "completed",
+              "shipment_id": "S02",
+              "shipped_date": "2026-01-11",
+              "delivered_date": null
+            },
+            {
+              "order_id": "O1003",
+              "order_date": "2026-01-11",
+              "status": "completed",
+              "shipment_id": "S03",
+              "shipped_date": "2026-01-13",
+              "delivered_date": "2026-01-20"
+            }
+          ],
+          "row_count": 3,
+          "truncated": false
+        },
+        "latency_ms": 5.1
+      },
+      {
+        "role": "critic",
+        "tool": "run_sql",
+        "arguments": {
+          "query": "SELECT o.order_id, o.order_date, o.status, s.shipment_id, s.shipped_date, s.delivered_date FROM orders o LEFT JOIN shipments s ON s.order_id=o.order_id WHERE o.order_date <= DATE '2026-01-15' ORDER BY o.order_id, s.shipment_id"
+        },
+        "result": {
+          "columns": [
+            "order_id",
+            "order_date",
+            "status",
+            "shipment_id",
+            "shipped_date",
+            "delivered_date"
+          ],
+          "rows": [
+            {
+              "order_id": "O1001",
+              "order_date": "2026-01-05",
+              "status": "completed",
+              "shipment_id": "S01",
+              "shipped_date": "2026-01-06",
+              "delivered_date": "2026-01-09"
+            },
+            {
+              "order_id": "O1002",
+              "order_date": "2026-01-10",
+              "status": "completed",
+              "shipment_id": "S02",
+              "shipped_date": "2026-01-11",
+              "delivered_date": null
+            },
+            {
+              "order_id": "O1003",
+              "order_date": "2026-01-11",
+              "status": "completed",
+              "shipment_id": "S03",
+              "shipped_date": "2026-01-13",
+              "delivered_date": "2026-01-20"
+            },
+            {
+              "order_id": "O1004",
+              "order_date": "2026-01-15",
+              "status": "cancelled",
+              "shipment_id": null,
+              "shipped_date": null,
+              "delivered_date": null
+            }
+          ],
+          "row_count": 4,
+          "truncated": false
+        },
+        "latency_ms": 4.6
+      }
+    ],
+    "revised_execution": {
+      "columns": [
+        "delivered_share"
+      ],
+      "rows": [
+        {
+          "delivered_share": 0.3333333333333333
+        }
+      ],
+      "row_count": 1,
+      "truncated": false
+    }
+  },
+  "error": null,
+  "wall_time_ms": 26540.5,
+  "llm_calls": [
+    {
+      "stage": "critic",
+      "messages": [
+        {
+          "role": "system",
+          "content": "You are a careful data analyst. You answer questions about a DuckDB database by writing SQL. You are reviewing a SQL analysis written to answer a question.\n\nDecide whether the query computes exactly what the question asks. A query can run without errors\nand return plausible numbers while still being wrong, so judge its meaning, not just whether it\nruns. Equally, do not invent problems: if the query is correct, say so. Different but equivalent\nformulations (CTEs, subqueries, USING joins, positional GROUP BY, etc.) are correct.\nReview every part of the query against the question:\n- tables and join conditions: are the join keys right, and can any join duplicate rows that are then aggregated?\n- filters: does the set of rows match the population the question describes, including literal values and date boundaries?\n- grouping: is the result at the level the question asks for?\n- aggregation: is the right quantity computed, with the right numerator, denominator and unit of averaging?\n- NULLs and empty results: could they distort the answer?\n\nYou have tools to inspect the schema and data and to run read-only queries. Use them to test your doubts before deciding, then call submit_verdict."
+        },
+        {
+          "role": "user",
+          "content": "Schema:\nCREATE TABLE members (member_id VARCHAR PRIMARY KEY, name VARCHAR, tier VARCHAR);\nCREATE TABLE books (book_id VARCHAR PRIMARY KEY, title VARCHAR, genre VARCHAR);\nCREATE TABLE loans (loan_id VARCHAR PRIMARY KEY, member_id VARCHAR REFERENCES members(member_id),\n                    book_id VARCHAR REFERENCES books(book_id), loan_date DATE, returned BOOLEAN);\n\nQuestion: How many loans has each member tier made?\n\nSQL:\nSELECT m.tier, COUNT(*) AS loans FROM members m JOIN loans l USING (member_id) GROUP BY 1;\n\nResult:\n[{\"tier\": \"gold\", \"loans\": 14}, {\"tier\": \"standard\", \"loans\": 31}]"
+        },
+        {
+          "role": "assistant",
+          "content": "{\"verdict\": \"correct\", \"issues\": [], \"explanation\": \"Each loan joins to exactly one member, so counting joined rows per tier counts loans per tier.\", \"revised_sql\": null, \"confidence\": 0.9}"
+        },
+        {
+          "role": "user",
+          "content": "Schema:\nCREATE TABLE members (member_id VARCHAR PRIMARY KEY, name VARCHAR, tier VARCHAR);\nCREATE TABLE books (book_id VARCHAR PRIMARY KEY, title VARCHAR, genre VARCHAR);\nCREATE TABLE loans (loan_id VARCHAR PRIMARY KEY, member_id VARCHAR REFERENCES members(member_id),\n                    book_id VARCHAR REFERENCES books(book_id), loan_date DATE, returned BOOLEAN);\n\nQuestion: What are the 3 most borrowed books?\n\nSQL:\nSELECT b.title, COUNT(*) AS loans FROM loans l JOIN books b ON l.book_id = b.book_id GROUP BY b.title ORDER BY loans DESC;\n\nResult:\n[{\"title\": \"Dune\", \"loans\": 9}, {\"title\": \"Emma\", \"loans\": 7}, {\"title\": \"Ulysses\", \"loans\": 6}, {\"title\": \"Beloved\", \"loans\": 4}]"
+        },
+        {
+          "role": "assistant",
+          "content": "{\"verdict\": \"incorrect\", \"issues\": [{\"description\": \"The question asks for the top 3 books but the query returns every book.\", \"evidence\": \"There is no LIMIT 3; the result has 4 rows.\"}], \"explanation\": \"Ranking is right but the result is not restricted to three books.\", \"revised_sql\": \"SELECT b.title, COUNT(*) AS loans FROM loans l JOIN books b ON l.book_id = b.book_id GROUP BY b.title ORDER BY loans DESC LIMIT 3;\", \"confidence\": 0.95}"
+        },
+        {
+          "role": "user",
+          "content": "Schema:\n-- Business definitions (shown to the LLM with the schema):\n-- * revenue = gross item revenue, SUM(order_items.quantity * order_items.unit_price), before discounts.\n-- * order_discounts lists discounts applied to an order; an order can have several.\n-- * a share or rate is a fraction between 0 and 1; a percentage is between 0 and 100.\n-- * money columns are in dollars unless the column name says otherwise (shipping_cost_cents is in cents).\n-- * an order can be split into several shipments; delivered_date is NULL while a shipment is in transit.\n-- * customer_profiles columns are NULL when the value was never recorded.\n\nCREATE TABLE customers (\n    customer_id VARCHAR PRIMARY KEY,\n    customer_name VARCHAR NOT NULL,\n    segment VARCHAR NOT NULL,\n    region VARCHAR NOT NULL\n);\n\nCREATE TABLE products (\n    product_id VARCHAR PRIMARY KEY,\n    product_name VARCHAR NOT NULL,\n    category VARCHAR NOT NULL\n);\n\nCREATE TABLE orders (\n    order_id VARCHAR PRIMARY KEY,\n    customer_id VARCHAR NOT NULL,\n    order_date DATE NOT NULL,\n    status VARCHAR NOT NULL,\n    sales_channel VARCHAR NOT NULL,\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id)\n);\n\nCREATE TABLE order_discounts (\n    discount_id VARCHAR PRIMARY KEY,\n    order_id VARCHAR NOT NULL,\n    discount_code VARCHAR NOT NULL,\n    discount_amount DECIMAL(10, 2) NOT NULL,\n    FOREIGN KEY (order_id) REFERENCES orders(order_id)\n);\n\nCREATE TABLE order_items (\n    order_id VARCHAR NOT NULL,\n    customer_id VARCHAR NOT NULL,\n    product_id VARCHAR NOT NULL,\n    quantity INTEGER NOT NULL,\n    unit_price DECIMAL(10, 2) NOT NULL,\n    PRIMARY KEY (order_id, product_id),\n    FOREIGN KEY (order_id) REFERENCES orders(order_id),\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id),\n    FOREIGN KEY (product_id) REFERENCES products(product_id)\n);\n\nCREATE TABLE shipments (\n    shipment_id VARCHAR PRIMARY KEY,\n    order_id VARCHAR NOT NULL,\n    carrier VARCHAR NOT NULL,\n    shipped_date DATE NOT NULL,\n    delivered_date DATE,\n    shipping_cost_cents INTEGER NOT NULL,\n    FOREIGN KEY (order_id) REFERENCES orders(order_id)\n);\n\nCREATE TABLE customer_profiles (\n    customer_id VARCHAR PRIMARY KEY,\n    signup_channel VARCHAR,\n    age INTEGER,\n    newsletter BOOLEAN NOT NULL,\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id)\n);\n\nQuestion: Of the completed orders placed on or before 2026-01-15, what share had been delivered by 2026-01-15?\n\nSQL:\nSELECT AVG(CASE WHEN EXISTS (SELECT 1 FROM shipments s WHERE s.order_id = o.order_id AND s.delivered_date IS NOT NULL) THEN 1.0 ELSE 0.0 END) AS delivered_share FROM orders o WHERE o.status = 'completed' AND o.order_date <= DATE '2026-01-15';\n\nResult:\n[{\"delivered_share\": 0.6666666666666666}]"
+        }
+      ],
+      "response": {
+        "role": "assistant",
+        "content": "",
+        "tool_calls": [
+          {
+            "id": "call-0b4b00ff-81fe-4031-82d1-a9f56e707c1d",
+            "type": "function",
+            "function": {
+              "name": "run_sql",
+              "arguments": "{\"query\":\"SELECT COUNT(*) AS completed_orders_before_cutoff FROM orders o WHERE o.status='completed' AND o.order_date <= DATE '2026-01-15'\"}"
+            }
+          },
+          {
+            "id": "call-e251c804-ec2e-4d18-aab8-2f4ce074b09a",
+            "type": "function",
+            "function": {
+              "name": "run_sql",
+              "arguments": "{\"query\":\"SELECT COUNT(*) AS shipments_after_cutoff FROM shipments s JOIN orders o ON o.order_id=s.order_id WHERE o.status='completed' AND o.order_date <= DATE '2026-01-15' AND s.delivered_date > DATE '2026-01-15'\"}"
+            }
+          },
+          {
+            "id": "call-78cd8410-93a0-473e-9738-f751805b50f2",
+            "type": "function",
+            "function": {
+              "name": "run_sql",
+              "arguments": "{\"query\":\"SELECT COUNT(*) AS orders_with_multiple_shipments FROM (SELECT order_id, COUNT(*) AS n FROM shipments GROUP BY order_id HAVING COUNT(*)>1)\"}"
+            }
+          },
+          {
+            "id": "call-e38a1b3e-8668-466e-b0ad-caa32cde885e",
+            "type": "function",
+            "function": {
+              "name": "run_sql",
+              "arguments": "{\"query\":\"SELECT o.order_id, o.order_date, o.status, COUNT(s.shipment_id) AS n_shipments, COUNT(s.delivered_date) AS n_delivered, MIN(s.delivered_date) AS min_delivered, MAX(s.delivered_date) AS max_delivered FROM orders o LEFT JOIN shipments s ON s.order_id=o.order_id WHERE o.status='completed' AND o.order_date <= DATE '2026-01-15' GROUP BY o.order_id, o.order_date, o.status ORDER BY o.order_date\"}"
+            }
+          }
+        ]
+      },
+      "prompt_tokens": 1946,
+      "completion_tokens": 580,
+      "cost_usd": 0.0,
+      "latency_ms": 10785.0,
+      "temperature": 0.0,
+      "error": null
+    },
+    {
+      "stage": "critic",
+      "messages": [
+        {
+          "role": "system",
+          "content": "You are a careful data analyst. You answer questions about a DuckDB database by writing SQL. You are reviewing a SQL analysis written to answer a question.\n\nDecide whether the query computes exactly what the question asks. A query can run without errors\nand return plausible numbers while still being wrong, so judge its meaning, not just whether it\nruns. Equally, do not invent problems: if the query is correct, say so. Different but equivalent\nformulations (CTEs, subqueries, USING joins, positional GROUP BY, etc.) are correct.\nReview every part of the query against the question:\n- tables and join conditions: are the join keys right, and can any join duplicate rows that are then aggregated?\n- filters: does the set of rows match the population the question describes, including literal values and date boundaries?\n- grouping: is the result at the level the question asks for?\n- aggregation: is the right quantity computed, with the right numerator, denominator and unit of averaging?\n- NULLs and empty results: could they distort the answer?\n\nYou have tools to inspect the schema and data and to run read-only queries. Use them to test your doubts before deciding, then call submit_verdict."
+        },
+        {
+          "role": "user",
+          "content": "Schema:\nCREATE TABLE members (member_id VARCHAR PRIMARY KEY, name VARCHAR, tier VARCHAR);\nCREATE TABLE books (book_id VARCHAR PRIMARY KEY, title VARCHAR, genre VARCHAR);\nCREATE TABLE loans (loan_id VARCHAR PRIMARY KEY, member_id VARCHAR REFERENCES members(member_id),\n                    book_id VARCHAR REFERENCES books(book_id), loan_date DATE, returned BOOLEAN);\n\nQuestion: How many loans has each member tier made?\n\nSQL:\nSELECT m.tier, COUNT(*) AS loans FROM members m JOIN loans l USING (member_id) GROUP BY 1;\n\nResult:\n[{\"tier\": \"gold\", \"loans\": 14}, {\"tier\": \"standard\", \"loans\": 31}]"
+        },
+        {
+          "role": "assistant",
+          "content": "{\"verdict\": \"correct\", \"issues\": [], \"explanation\": \"Each loan joins to exactly one member, so counting joined rows per tier counts loans per tier.\", \"revised_sql\": null, \"confidence\": 0.9}"
+        },
+        {
+          "role": "user",
+          "content": "Schema:\nCREATE TABLE members (member_id VARCHAR PRIMARY KEY, name VARCHAR, tier VARCHAR);\nCREATE TABLE books (book_id VARCHAR PRIMARY KEY, title VARCHAR, genre VARCHAR);\nCREATE TABLE loans (loan_id VARCHAR PRIMARY KEY, member_id VARCHAR REFERENCES members(member_id),\n                    book_id VARCHAR REFERENCES books(book_id), loan_date DATE, returned BOOLEAN);\n\nQuestion: What are the 3 most borrowed books?\n\nSQL:\nSELECT b.title, COUNT(*) AS loans FROM loans l JOIN books b ON l.book_id = b.book_id GROUP BY b.title ORDER BY loans DESC;\n\nResult:\n[{\"title\": \"Dune\", \"loans\": 9}, {\"title\": \"Emma\", \"loans\": 7}, {\"title\": \"Ulysses\", \"loans\": 6}, {\"title\": \"Beloved\", \"loans\": 4}]"
+        },
+        {
+          "role": "assistant",
+          "content": "{\"verdict\": \"incorrect\", \"issues\": [{\"description\": \"The question asks for the top 3 books but the query returns every book.\", \"evidence\": \"There is no LIMIT 3; the result has 4 rows.\"}], \"explanation\": \"Ranking is right but the result is not restricted to three books.\", \"revised_sql\": \"SELECT b.title, COUNT(*) AS loans FROM loans l JOIN books b ON l.book_id = b.book_id GROUP BY b.title ORDER BY loans DESC LIMIT 3;\", \"confidence\": 0.95}"
+        },
+        {
+          "role": "user",
+          "content": "Schema:\n-- Business definitions (shown to the LLM with the schema):\n-- * revenue = gross item revenue, SUM(order_items.quantity * order_items.unit_price), before discounts.\n-- * order_discounts lists discounts applied to an order; an order can have several.\n-- * a share or rate is a fraction between 0 and 1; a percentage is between 0 and 100.\n-- * money columns are in dollars unless the column name says otherwise (shipping_cost_cents is in cents).\n-- * an order can be split into several shipments; delivered_date is NULL while a shipment is in transit.\n-- * customer_profiles columns are NULL when the value was never recorded.\n\nCREATE TABLE customers (\n    customer_id VARCHAR PRIMARY KEY,\n    customer_name VARCHAR NOT NULL,\n    segment VARCHAR NOT NULL,\n    region VARCHAR NOT NULL\n);\n\nCREATE TABLE products (\n    product_id VARCHAR PRIMARY KEY,\n    product_name VARCHAR NOT NULL,\n    category VARCHAR NOT NULL\n);\n\nCREATE TABLE orders (\n    order_id VARCHAR PRIMARY KEY,\n    customer_id VARCHAR NOT NULL,\n    order_date DATE NOT NULL,\n    status VARCHAR NOT NULL,\n    sales_channel VARCHAR NOT NULL,\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id)\n);\n\nCREATE TABLE order_discounts (\n    discount_id VARCHAR PRIMARY KEY,\n    order_id VARCHAR NOT NULL,\n    discount_code VARCHAR NOT NULL,\n    discount_amount DECIMAL(10, 2) NOT NULL,\n    FOREIGN KEY (order_id) REFERENCES orders(order_id)\n);\n\nCREATE TABLE order_items (\n    order_id VARCHAR NOT NULL,\n    customer_id VARCHAR NOT NULL,\n    product_id VARCHAR NOT NULL,\n    quantity INTEGER NOT NULL,\n    unit_price DECIMAL(10, 2) NOT NULL,\n    PRIMARY KEY (order_id, product_id),\n    FOREIGN KEY (order_id) REFERENCES orders(order_id),\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id),\n    FOREIGN KEY (product_id) REFERENCES products(product_id)\n);\n\nCREATE TABLE shipments (\n    shipment_id VARCHAR PRIMARY KEY,\n    order_id VARCHAR NOT NULL,\n    carrier VARCHAR NOT NULL,\n    shipped_date DATE NOT NULL,\n    delivered_date DATE,\n    shipping_cost_cents INTEGER NOT NULL,\n    FOREIGN KEY (order_id) REFERENCES orders(order_id)\n);\n\nCREATE TABLE customer_profiles (\n    customer_id VARCHAR PRIMARY KEY,\n    signup_channel VARCHAR,\n    age INTEGER,\n    newsletter BOOLEAN NOT NULL,\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id)\n);\n\nQuestion: Of the completed orders placed on or before 2026-01-15, what share had been delivered by 2026-01-15?\n\nSQL:\nSELECT AVG(CASE WHEN EXISTS (SELECT 1 FROM shipments s WHERE s.order_id = o.order_id AND s.delivered_date IS NOT NULL) THEN 1.0 ELSE 0.0 END) AS delivered_share FROM orders o WHERE o.status = 'completed' AND o.order_date <= DATE '2026-01-15';\n\nResult:\n[{\"delivered_share\": 0.6666666666666666}]"
+        },
+        {
+          "role": "assistant",
+          "content": "",
+          "tool_calls": [
+            {
+              "id": "call-0b4b00ff-81fe-4031-82d1-a9f56e707c1d",
+              "type": "function",
+              "function": {
+                "name": "run_sql",
+                "arguments": "{\"query\":\"SELECT COUNT(*) AS completed_orders_before_cutoff FROM orders o WHERE o.status='completed' AND o.order_date <= DATE '2026-01-15'\"}"
+              }
+            },
+            {
+              "id": "call-e251c804-ec2e-4d18-aab8-2f4ce074b09a",
+              "type": "function",
+              "function": {
+                "name": "run_sql",
+                "arguments": "{\"query\":\"SELECT COUNT(*) AS shipments_after_cutoff FROM shipments s JOIN orders o ON o.order_id=s.order_id WHERE o.status='completed' AND o.order_date <= DATE '2026-01-15' AND s.delivered_date > DATE '2026-01-15'\"}"
+              }
+            },
+            {
+              "id": "call-78cd8410-93a0-473e-9738-f751805b50f2",
+              "type": "function",
+              "function": {
+                "name": "run_sql",
+                "arguments": "{\"query\":\"SELECT COUNT(*) AS orders_with_multiple_shipments FROM (SELECT order_id, COUNT(*) AS n FROM shipments GROUP BY order_id HAVING COUNT(*)>1)\"}"
+              }
+            },
+            {
+              "id": "call-e38a1b3e-8668-466e-b0ad-caa32cde885e",
+              "type": "function",
+              "function": {
+                "name": "run_sql",
+                "arguments": "{\"query\":\"SELECT o.order_id, o.order_date, o.status, COUNT(s.shipment_id) AS n_shipments, COUNT(s.delivered_date) AS n_delivered, MIN(s.delivered_date) AS min_delivered, MAX(s.delivered_date) AS max_delivered FROM orders o LEFT JOIN shipments s ON s.order_id=o.order_id WHERE o.status='completed' AND o.order_date <= DATE '2026-01-15' GROUP BY o.order_id, o.order_date, o.status ORDER BY o.order_date\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call-0b4b00ff-81fe-4031-82d1-a9f56e707c1d",
+          "content": "{\"columns\": [\"completed_orders_before_cutoff\"], \"rows\": [{\"completed_orders_before_cutoff\": 3}], \"row_count\": 1, \"truncated\": false}"
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call-e251c804-ec2e-4d18-aab8-2f4ce074b09a",
+          "content": "{\"columns\": [\"shipments_after_cutoff\"], \"rows\": [{\"shipments_after_cutoff\": 1}], \"row_count\": 1, \"truncated\": false}"
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call-78cd8410-93a0-473e-9738-f751805b50f2",
+          "content": "{\"columns\": [\"orders_with_multiple_shipments\"], \"rows\": [{\"orders_with_multiple_shipments\": 1}], \"row_count\": 1, \"truncated\": false}"
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call-e38a1b3e-8668-466e-b0ad-caa32cde885e",
+          "content": "{\"columns\": [\"order_id\", \"order_date\", \"status\", \"n_shipments\", \"n_delivered\", \"min_delivered\", \"max_delivered\"], \"rows\": [{\"order_id\": \"O1001\", \"order_date\": \"2026-01-05\", \"status\": \"completed\", \"n_shipments\": 1, \"n_delivered\": 1, \"min_delivered\": \"2026-01-09\", \"max_delivered\": \"2026-01-09\"}, {\"order_id\": \"O1002\", \"order_date\": \"2026-01-10\", \"status\": \"completed\", \"n_shipments\": 1, \"n_delivered\": 0, \"min_delivered\": null, \"max_delivered\": null}, {\"order_id\": \"O1003\", \"order_date\": \"2026-01-11\", \"status\": \"completed\", \"n_shipments\": 1, \"n_delivered\": 1, \"min_delivered\": \"2026-01-20\", \"max_delivered\": \"2026-01-20\"}], \"row_count\": 3, \"truncated\": false}"
+        }
+      ],
+      "response": {
+        "role": "assistant",
+        "content": "",
+        "tool_calls": [
+          {
+            "id": "call-29f1ac77-aa33-4fd5-a794-0fc3b3b10732",
+            "type": "function",
+            "function": {
+              "name": "run_sql",
+              "arguments": "{\"query\":\"SELECT o.order_id, o.order_date, o.status, s.shipment_id, s.shipped_date, s.delivered_date FROM orders o LEFT JOIN shipments s ON s.order_id=o.order_id WHERE o.status='completed' AND o.order_date <= DATE '2026-01-15' ORDER BY o.order_id, s.shipment_id\"}"
+            }
+          },
+          {
+            "id": "call-6fb5fbf3-0cb4-477b-984f-3803778b5188",
+            "type": "function",
+            "function": {
+              "name": "run_sql",
+              "arguments": "{\"query\":\"SELECT o.order_id, o.order_date, o.status, s.shipment_id, s.shipped_date, s.delivered_date FROM orders o LEFT JOIN shipments s ON s.order_id=o.order_id WHERE o.order_date <= DATE '2026-01-15' ORDER BY o.order_id, s.shipment_id\"}"
+            }
+          }
+        ]
+      },
+      "prompt_tokens": 2692,
+      "completion_tokens": 190,
+      "cost_usd": 0.0,
+      "latency_ms": 2775.4,
+      "temperature": 0.0,
+      "error": null
+    },
+    {
+      "stage": "critic",
+      "messages": [
+        {
+          "role": "system",
+          "content": "You are a careful data analyst. You answer questions about a DuckDB database by writing SQL. You are reviewing a SQL analysis written to answer a question.\n\nDecide whether the query computes exactly what the question asks. A query can run without errors\nand return plausible numbers while still being wrong, so judge its meaning, not just whether it\nruns. Equally, do not invent problems: if the query is correct, say so. Different but equivalent\nformulations (CTEs, subqueries, USING joins, positional GROUP BY, etc.) are correct.\nReview every part of the query against the question:\n- tables and join conditions: are the join keys right, and can any join duplicate rows that are then aggregated?\n- filters: does the set of rows match the population the question describes, including literal values and date boundaries?\n- grouping: is the result at the level the question asks for?\n- aggregation: is the right quantity computed, with the right numerator, denominator and unit of averaging?\n- NULLs and empty results: could they distort the answer?\n\nYou have tools to inspect the schema and data and to run read-only queries. Use them to test your doubts before deciding, then call submit_verdict."
+        },
+        {
+          "role": "user",
+          "content": "Schema:\nCREATE TABLE members (member_id VARCHAR PRIMARY KEY, name VARCHAR, tier VARCHAR);\nCREATE TABLE books (book_id VARCHAR PRIMARY KEY, title VARCHAR, genre VARCHAR);\nCREATE TABLE loans (loan_id VARCHAR PRIMARY KEY, member_id VARCHAR REFERENCES members(member_id),\n                    book_id VARCHAR REFERENCES books(book_id), loan_date DATE, returned BOOLEAN);\n\nQuestion: How many loans has each member tier made?\n\nSQL:\nSELECT m.tier, COUNT(*) AS loans FROM members m JOIN loans l USING (member_id) GROUP BY 1;\n\nResult:\n[{\"tier\": \"gold\", \"loans\": 14}, {\"tier\": \"standard\", \"loans\": 31}]"
+        },
+        {
+          "role": "assistant",
+          "content": "{\"verdict\": \"correct\", \"issues\": [], \"explanation\": \"Each loan joins to exactly one member, so counting joined rows per tier counts loans per tier.\", \"revised_sql\": null, \"confidence\": 0.9}"
+        },
+        {
+          "role": "user",
+          "content": "Schema:\nCREATE TABLE members (member_id VARCHAR PRIMARY KEY, name VARCHAR, tier VARCHAR);\nCREATE TABLE books (book_id VARCHAR PRIMARY KEY, title VARCHAR, genre VARCHAR);\nCREATE TABLE loans (loan_id VARCHAR PRIMARY KEY, member_id VARCHAR REFERENCES members(member_id),\n                    book_id VARCHAR REFERENCES books(book_id), loan_date DATE, returned BOOLEAN);\n\nQuestion: What are the 3 most borrowed books?\n\nSQL:\nSELECT b.title, COUNT(*) AS loans FROM loans l JOIN books b ON l.book_id = b.book_id GROUP BY b.title ORDER BY loans DESC;\n\nResult:\n[{\"title\": \"Dune\", \"loans\": 9}, {\"title\": \"Emma\", \"loans\": 7}, {\"title\": \"Ulysses\", \"loans\": 6}, {\"title\": \"Beloved\", \"loans\": 4}]"
+        },
+        {
+          "role": "assistant",
+          "content": "{\"verdict\": \"incorrect\", \"issues\": [{\"description\": \"The question asks for the top 3 books but the query returns every book.\", \"evidence\": \"There is no LIMIT 3; the result has 4 rows.\"}], \"explanation\": \"Ranking is right but the result is not restricted to three books.\", \"revised_sql\": \"SELECT b.title, COUNT(*) AS loans FROM loans l JOIN books b ON l.book_id = b.book_id GROUP BY b.title ORDER BY loans DESC LIMIT 3;\", \"confidence\": 0.95}"
+        },
+        {
+          "role": "user",
+          "content": "Schema:\n-- Business definitions (shown to the LLM with the schema):\n-- * revenue = gross item revenue, SUM(order_items.quantity * order_items.unit_price), before discounts.\n-- * order_discounts lists discounts applied to an order; an order can have several.\n-- * a share or rate is a fraction between 0 and 1; a percentage is between 0 and 100.\n-- * money columns are in dollars unless the column name says otherwise (shipping_cost_cents is in cents).\n-- * an order can be split into several shipments; delivered_date is NULL while a shipment is in transit.\n-- * customer_profiles columns are NULL when the value was never recorded.\n\nCREATE TABLE customers (\n    customer_id VARCHAR PRIMARY KEY,\n    customer_name VARCHAR NOT NULL,\n    segment VARCHAR NOT NULL,\n    region VARCHAR NOT NULL\n);\n\nCREATE TABLE products (\n    product_id VARCHAR PRIMARY KEY,\n    product_name VARCHAR NOT NULL,\n    category VARCHAR NOT NULL\n);\n\nCREATE TABLE orders (\n    order_id VARCHAR PRIMARY KEY,\n    customer_id VARCHAR NOT NULL,\n    order_date DATE NOT NULL,\n    status VARCHAR NOT NULL,\n    sales_channel VARCHAR NOT NULL,\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id)\n);\n\nCREATE TABLE order_discounts (\n    discount_id VARCHAR PRIMARY KEY,\n    order_id VARCHAR NOT NULL,\n    discount_code VARCHAR NOT NULL,\n    discount_amount DECIMAL(10, 2) NOT NULL,\n    FOREIGN KEY (order_id) REFERENCES orders(order_id)\n);\n\nCREATE TABLE order_items (\n    order_id VARCHAR NOT NULL,\n    customer_id VARCHAR NOT NULL,\n    product_id VARCHAR NOT NULL,\n    quantity INTEGER NOT NULL,\n    unit_price DECIMAL(10, 2) NOT NULL,\n    PRIMARY KEY (order_id, product_id),\n    FOREIGN KEY (order_id) REFERENCES orders(order_id),\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id),\n    FOREIGN KEY (product_id) REFERENCES products(product_id)\n);\n\nCREATE TABLE shipments (\n    shipment_id VARCHAR PRIMARY KEY,\n    order_id VARCHAR NOT NULL,\n    carrier VARCHAR NOT NULL,\n    shipped_date DATE NOT NULL,\n    delivered_date DATE,\n    shipping_cost_cents INTEGER NOT NULL,\n    FOREIGN KEY (order_id) REFERENCES orders(order_id)\n);\n\nCREATE TABLE customer_profiles (\n    customer_id VARCHAR PRIMARY KEY,\n    signup_channel VARCHAR,\n    age INTEGER,\n    newsletter BOOLEAN NOT NULL,\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id)\n);\n\nQuestion: Of the completed orders placed on or before 2026-01-15, what share had been delivered by 2026-01-15?\n\nSQL:\nSELECT AVG(CASE WHEN EXISTS (SELECT 1 FROM shipments s WHERE s.order_id = o.order_id AND s.delivered_date IS NOT NULL) THEN 1.0 ELSE 0.0 END) AS delivered_share FROM orders o WHERE o.status = 'completed' AND o.order_date <= DATE '2026-01-15';\n\nResult:\n[{\"delivered_share\": 0.6666666666666666}]"
+        },
+        {
+          "role": "assistant",
+          "content": "",
+          "tool_calls": [
+            {
+              "id": "call-0b4b00ff-81fe-4031-82d1-a9f56e707c1d",
+              "type": "function",
+              "function": {
+                "name": "run_sql",
+                "arguments": "{\"query\":\"SELECT COUNT(*) AS completed_orders_before_cutoff FROM orders o WHERE o.status='completed' AND o.order_date <= DATE '2026-01-15'\"}"
+              }
+            },
+            {
+              "id": "call-e251c804-ec2e-4d18-aab8-2f4ce074b09a",
+              "type": "function",
+              "function": {
+                "name": "run_sql",
+                "arguments": "{\"query\":\"SELECT COUNT(*) AS shipments_after_cutoff FROM shipments s JOIN orders o ON o.order_id=s.order_id WHERE o.status='completed' AND o.order_date <= DATE '2026-01-15' AND s.delivered_date > DATE '2026-01-15'\"}"
+              }
+            },
+            {
+              "id": "call-78cd8410-93a0-473e-9738-f751805b50f2",
+              "type": "function",
+              "function": {
+                "name": "run_sql",
+                "arguments": "{\"query\":\"SELECT COUNT(*) AS orders_with_multiple_shipments FROM (SELECT order_id, COUNT(*) AS n FROM shipments GROUP BY order_id HAVING COUNT(*)>1)\"}"
+              }
+            },
+            {
+              "id": "call-e38a1b3e-8668-466e-b0ad-caa32cde885e",
+              "type": "function",
+              "function": {
+                "name": "run_sql",
+                "arguments": "{\"query\":\"SELECT o.order_id, o.order_date, o.status, COUNT(s.shipment_id) AS n_shipments, COUNT(s.delivered_date) AS n_delivered, MIN(s.delivered_date) AS min_delivered, MAX(s.delivered_date) AS max_delivered FROM orders o LEFT JOIN shipments s ON s.order_id=o.order_id WHERE o.status='completed' AND o.order_date <= DATE '2026-01-15' GROUP BY o.order_id, o.order_date, o.status ORDER BY o.order_date\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call-0b4b00ff-81fe-4031-82d1-a9f56e707c1d",
+          "content": "{\"columns\": [\"completed_orders_before_cutoff\"], \"rows\": [{\"completed_orders_before_cutoff\": 3}], \"row_count\": 1, \"truncated\": false}"
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call-e251c804-ec2e-4d18-aab8-2f4ce074b09a",
+          "content": "{\"columns\": [\"shipments_after_cutoff\"], \"rows\": [{\"shipments_after_cutoff\": 1}], \"row_count\": 1, \"truncated\": false}"
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call-78cd8410-93a0-473e-9738-f751805b50f2",
+          "content": "{\"columns\": [\"orders_with_multiple_shipments\"], \"rows\": [{\"orders_with_multiple_shipments\": 1}], \"row_count\": 1, \"truncated\": false}"
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call-e38a1b3e-8668-466e-b0ad-caa32cde885e",
+          "content": "{\"columns\": [\"order_id\", \"order_date\", \"status\", \"n_shipments\", \"n_delivered\", \"min_delivered\", \"max_delivered\"], \"rows\": [{\"order_id\": \"O1001\", \"order_date\": \"2026-01-05\", \"status\": \"completed\", \"n_shipments\": 1, \"n_delivered\": 1, \"min_delivered\": \"2026-01-09\", \"max_delivered\": \"2026-01-09\"}, {\"order_id\": \"O1002\", \"order_date\": \"2026-01-10\", \"status\": \"completed\", \"n_shipments\": 1, \"n_delivered\": 0, \"min_delivered\": null, \"max_delivered\": null}, {\"order_id\": \"O1003\", \"order_date\": \"2026-01-11\", \"status\": \"completed\", \"n_shipments\": 1, \"n_delivered\": 1, \"min_delivered\": \"2026-01-20\", \"max_delivered\": \"2026-01-20\"}], \"row_count\": 3, \"truncated\": false}"
+        },
+        {
+          "role": "assistant",
+          "content": "",
+          "tool_calls": [
+            {
+              "id": "call-29f1ac77-aa33-4fd5-a794-0fc3b3b10732",
+              "type": "function",
+              "function": {
+                "name": "run_sql",
+                "arguments": "{\"query\":\"SELECT o.order_id, o.order_date, o.status, s.shipment_id, s.shipped_date, s.delivered_date FROM orders o LEFT JOIN shipments s ON s.order_id=o.order_id WHERE o.status='completed' AND o.order_date <= DATE '2026-01-15' ORDER BY o.order_id, s.shipment_id\"}"
+              }
+            },
+            {
+              "id": "call-6fb5fbf3-0cb4-477b-984f-3803778b5188",
+              "type": "function",
+              "function": {
+                "name": "run_sql",
+                "arguments": "{\"query\":\"SELECT o.order_id, o.order_date, o.status, s.shipment_id, s.shipped_date, s.delivered_date FROM orders o LEFT JOIN shipments s ON s.order_id=o.order_id WHERE o.order_date <= DATE '2026-01-15' ORDER BY o.order_id, s.shipment_id\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call-29f1ac77-aa33-4fd5-a794-0fc3b3b10732",
+          "content": "{\"columns\": [\"order_id\", \"order_date\", \"status\", \"shipment_id\", \"shipped_date\", \"delivered_date\"], \"rows\": [{\"order_id\": \"O1001\", \"order_date\": \"2026-01-05\", \"status\": \"completed\", \"shipment_id\": \"S01\", \"shipped_date\": \"2026-01-06\", \"delivered_date\": \"2026-01-09\"}, {\"order_id\": \"O1002\", \"order_date\": \"2026-01-10\", \"status\": \"completed\", \"shipment_id\": \"S02\", \"shipped_date\": \"2026-01-11\", \"delivered_date\": null}, {\"order_id\": \"O1003\", \"order_date\": \"2026-01-11\", \"status\": \"completed\", \"shipment_id\": \"S03\", \"shipped_date\": \"2026-01-13\", \"delivered_date\": \"2026-01-20\"}], \"row_count\": 3, \"truncated\": false}"
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call-6fb5fbf3-0cb4-477b-984f-3803778b5188",
+          "content": "{\"columns\": [\"order_id\", \"order_date\", \"status\", \"shipment_id\", \"shipped_date\", \"delivered_date\"], \"rows\": [{\"order_id\": \"O1001\", \"order_date\": \"2026-01-05\", \"status\": \"completed\", \"shipment_id\": \"S01\", \"shipped_date\": \"2026-01-06\", \"delivered_date\": \"2026-01-09\"}, {\"order_id\": \"O1002\", \"order_date\": \"2026-01-10\", \"status\": \"completed\", \"shipment_id\": \"S02\", \"shipped_date\": \"2026-01-11\", \"delivered_date\": null}, {\"order_id\": \"O1003\", \"order_date\": \"2026-01-11\", \"status\": \"completed\", \"shipment_id\": \"S03\", \"shipped_date\": \"2026-01-13\", \"delivered_date\": \"2026-01-20\"}, {\"order_id\": \"O1004\", \"order_date\": \"2026-01-15\", \"status\": \"cancelled\", \"shipment_id\": null, \"shipped_date\": null, \"delivered_date\": null}], \"row_count\": 4, \"truncated\": false}"
+        }
+      ],
+      "response": {
+        "role": "assistant",
+        "content": "{\"verdict\": \"incorrect\", \"issues\": [{\"description\": \"The delivery test ignores the 2026-01-15 cutoff: it counts any non-NULL delivered_date, so an order delivered after the cutoff is counted as delivered. Order O1003 was delivered 2026-01-20 but is counted as delivered.\", \"evidence\": \"O1003 (completed, ordered 2026-01-11) has delivered_date 2026-01-20; the query's EXISTS only checks delivered_date IS NOT NULL, so it is included, giving 2/3 = 0.6667 instead of 1/3 = 0.3333.\"}], \"explanation\": \"The population filter (status='completed', order_date <= 2026-01-15) is correct, but 'delivered by 2026-01-15' requires delivered_date <= DATE '2026-01-15', not merely non-NULL. The correct share is 1/3 (only O1001).\", \"revised_sql\": \"SELECT AVG(CASE WHEN EXISTS (SELECT 1 FROM shipments s WHERE s.order_id = o.order_id AND s.delivered_date IS NOT NULL AND s.delivered_date <= DATE '2026-01-15') THEN 1.0 ELSE 0.0 END) AS delivered_share FROM orders o WHERE o.status = 'completed' AND o.order_date <= DATE '2026-01-15';\", \"confidence\": 0.95}"
+      },
+      "prompt_tokens": 3404,
+      "completion_tokens": 322,
+      "cost_usd": 0.0,
+      "latency_ms": 5336.1,
+      "temperature": 0.0,
+      "error": null
+    }
+  ],
+  "totals": {
+    "llm_calls": 3,
+    "prompt_tokens": 8042,
+    "completion_tokens": 1092,
+    "cost_usd": 0.0,
+    "llm_latency_ms": 18896.5
+  }
+}

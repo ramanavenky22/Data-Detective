@@ -1,0 +1,89 @@
+{
+  "case_id": "case_128_distinct_order_cte",
+  "mode": "critique_given_tools",
+  "model": "nim-laguna-xs",
+  "model_id": "poolside/laguna-xs-2.1",
+  "question": "How many completed orders were placed through each sales channel?",
+  "reviewed_sql": "WITH completed_orders AS (SELECT DISTINCT sales_channel, order_id FROM orders WHERE status = 'completed') SELECT sales_channel, COUNT(*) AS completed_orders FROM completed_orders GROUP BY sales_channel ORDER BY sales_channel;",
+  "output": {
+    "flagged": false,
+    "verdict": "correct",
+    "issues": [],
+    "explanation": "The CTE correctly filters to completed orders and uses DISTINCT to ensure one row per order, then counts by sales_channel.",
+    "revised_sql": null,
+    "confidence": 0.95,
+    "reviewed_execution": {
+      "columns": [
+        "sales_channel",
+        "completed_orders"
+      ],
+      "rows": [
+        {
+          "sales_channel": "online",
+          "completed_orders": 2
+        },
+        {
+          "sales_channel": "partner",
+          "completed_orders": 1
+        },
+        {
+          "sales_channel": "retail",
+          "completed_orders": 2
+        }
+      ],
+      "row_count": 3,
+      "truncated": false
+    },
+    "trace": []
+  },
+  "error": null,
+  "wall_time_ms": 14091.4,
+  "llm_calls": [
+    {
+      "stage": "critic",
+      "messages": [
+        {
+          "role": "system",
+          "content": "You are a careful data analyst. You answer questions about a DuckDB database by writing SQL. You are reviewing a SQL analysis written to answer a question.\n\nDecide whether the query computes exactly what the question asks. A query can run without errors\nand return plausible numbers while still being wrong, so judge its meaning, not just whether it\nruns. Equally, do not invent problems: if the query is correct, say so. Different but equivalent\nformulations (CTEs, subqueries, USING joins, positional GROUP BY, etc.) are correct.\nReview every part of the query against the question:\n- tables and join conditions: are the join keys right, and can any join duplicate rows that are then aggregated?\n- filters: does the set of rows match the population the question describes, including literal values and date boundaries?\n- grouping: is the result at the level the question asks for?\n- aggregation: is the right quantity computed, with the right numerator, denominator and unit of averaging?\n- NULLs and empty results: could they distort the answer?\n\nYou have tools to inspect the schema and data and to run read-only queries. Use them to test your doubts before deciding, then call submit_verdict."
+        },
+        {
+          "role": "user",
+          "content": "Schema:\nCREATE TABLE members (member_id VARCHAR PRIMARY KEY, name VARCHAR, tier VARCHAR);\nCREATE TABLE books (book_id VARCHAR PRIMARY KEY, title VARCHAR, genre VARCHAR);\nCREATE TABLE loans (loan_id VARCHAR PRIMARY KEY, member_id VARCHAR REFERENCES members(member_id),\n                    book_id VARCHAR REFERENCES books(book_id), loan_date DATE, returned BOOLEAN);\n\nQuestion: How many loans has each member tier made?\n\nSQL:\nSELECT m.tier, COUNT(*) AS loans FROM members m JOIN loans l USING (member_id) GROUP BY 1;\n\nResult:\n[{\"tier\": \"gold\", \"loans\": 14}, {\"tier\": \"standard\", \"loans\": 31}]"
+        },
+        {
+          "role": "assistant",
+          "content": "{\"verdict\": \"correct\", \"issues\": [], \"explanation\": \"Each loan joins to exactly one member, so counting joined rows per tier counts loans per tier.\", \"revised_sql\": null, \"confidence\": 0.9}"
+        },
+        {
+          "role": "user",
+          "content": "Schema:\nCREATE TABLE members (member_id VARCHAR PRIMARY KEY, name VARCHAR, tier VARCHAR);\nCREATE TABLE books (book_id VARCHAR PRIMARY KEY, title VARCHAR, genre VARCHAR);\nCREATE TABLE loans (loan_id VARCHAR PRIMARY KEY, member_id VARCHAR REFERENCES members(member_id),\n                    book_id VARCHAR REFERENCES books(book_id), loan_date DATE, returned BOOLEAN);\n\nQuestion: What are the 3 most borrowed books?\n\nSQL:\nSELECT b.title, COUNT(*) AS loans FROM loans l JOIN books b ON l.book_id = b.book_id GROUP BY b.title ORDER BY loans DESC;\n\nResult:\n[{\"title\": \"Dune\", \"loans\": 9}, {\"title\": \"Emma\", \"loans\": 7}, {\"title\": \"Ulysses\", \"loans\": 6}, {\"title\": \"Beloved\", \"loans\": 4}]"
+        },
+        {
+          "role": "assistant",
+          "content": "{\"verdict\": \"incorrect\", \"issues\": [{\"description\": \"The question asks for the top 3 books but the query returns every book.\", \"evidence\": \"There is no LIMIT 3; the result has 4 rows.\"}], \"explanation\": \"Ranking is right but the result is not restricted to three books.\", \"revised_sql\": \"SELECT b.title, COUNT(*) AS loans FROM loans l JOIN books b ON l.book_id = b.book_id GROUP BY b.title ORDER BY loans DESC LIMIT 3;\", \"confidence\": 0.95}"
+        },
+        {
+          "role": "user",
+          "content": "Schema:\n-- Business definitions (shown to the LLM with the schema):\n-- * revenue = gross item revenue, SUM(order_items.quantity * order_items.unit_price), before discounts.\n-- * order_discounts lists discounts applied to an order; an order can have several.\n-- * a share or rate is a fraction between 0 and 1; a percentage is between 0 and 100.\n-- * money columns are in dollars unless the column name says otherwise (shipping_cost_cents is in cents).\n-- * an order can be split into several shipments; delivered_date is NULL while a shipment is in transit.\n-- * customer_profiles columns are NULL when the value was never recorded.\n\nCREATE TABLE customers (\n    customer_id VARCHAR PRIMARY KEY,\n    customer_name VARCHAR NOT NULL,\n    segment VARCHAR NOT NULL,\n    region VARCHAR NOT NULL\n);\n\nCREATE TABLE products (\n    product_id VARCHAR PRIMARY KEY,\n    product_name VARCHAR NOT NULL,\n    category VARCHAR NOT NULL\n);\n\nCREATE TABLE orders (\n    order_id VARCHAR PRIMARY KEY,\n    customer_id VARCHAR NOT NULL,\n    order_date DATE NOT NULL,\n    status VARCHAR NOT NULL,\n    sales_channel VARCHAR NOT NULL,\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id)\n);\n\nCREATE TABLE order_discounts (\n    discount_id VARCHAR PRIMARY KEY,\n    order_id VARCHAR NOT NULL,\n    discount_code VARCHAR NOT NULL,\n    discount_amount DECIMAL(10, 2) NOT NULL,\n    FOREIGN KEY (order_id) REFERENCES orders(order_id)\n);\n\nCREATE TABLE order_items (\n    order_id VARCHAR NOT NULL,\n    customer_id VARCHAR NOT NULL,\n    product_id VARCHAR NOT NULL,\n    quantity INTEGER NOT NULL,\n    unit_price DECIMAL(10, 2) NOT NULL,\n    PRIMARY KEY (order_id, product_id),\n    FOREIGN KEY (order_id) REFERENCES orders(order_id),\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id),\n    FOREIGN KEY (product_id) REFERENCES products(product_id)\n);\n\nCREATE TABLE shipments (\n    shipment_id VARCHAR PRIMARY KEY,\n    order_id VARCHAR NOT NULL,\n    carrier VARCHAR NOT NULL,\n    shipped_date DATE NOT NULL,\n    delivered_date DATE,\n    shipping_cost_cents INTEGER NOT NULL,\n    FOREIGN KEY (order_id) REFERENCES orders(order_id)\n);\n\nCREATE TABLE customer_profiles (\n    customer_id VARCHAR PRIMARY KEY,\n    signup_channel VARCHAR,\n    age INTEGER,\n    newsletter BOOLEAN NOT NULL,\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id)\n);\n\nQuestion: How many completed orders were placed through each sales channel?\n\nSQL:\nWITH completed_orders AS (SELECT DISTINCT sales_channel, order_id FROM orders WHERE status = 'completed') SELECT sales_channel, COUNT(*) AS completed_orders FROM completed_orders GROUP BY sales_channel ORDER BY sales_channel;\n\nResult:\n[{\"sales_channel\": \"online\", \"completed_orders\": 2}, {\"sales_channel\": \"partner\", \"completed_orders\": 1}, {\"sales_channel\": \"retail\", \"completed_orders\": 2}]"
+        }
+      ],
+      "response": {
+        "role": "assistant",
+        "content": "{\"verdict\": \"correct\", \"issues\": [], \"explanation\": \"The CTE correctly filters to completed orders and uses DISTINCT to ensure one row per order, then counts by sales_channel.\", \"revised_sql\": null, \"confidence\": 0.95}"
+      },
+      "prompt_tokens": 1846,
+      "completion_tokens": 56,
+      "cost_usd": 0.0,
+      "latency_ms": 651.6,
+      "temperature": 0.0,
+      "error": null
+    }
+  ],
+  "totals": {
+    "llm_calls": 1,
+    "prompt_tokens": 1846,
+    "completion_tokens": 56,
+    "cost_usd": 0.0,
+    "llm_latency_ms": 651.6
+  }
+}

@@ -1,0 +1,79 @@
+{
+  "case_id": "case_026_shipped_range_end",
+  "mode": "self_critique",
+  "model": "nim-nemotron-lightning-30b",
+  "model_id": "nvidia/nemotron-3.5-lightning-30b-a3b",
+  "question": "How many shipments were shipped between 2026-01-13 and 2026-01-21, inclusive?",
+  "reviewed_sql": "SELECT COUNT(*) FROM shipments WHERE shipped_date >= '2026-01-13' AND shipped_date <= '2026-01-21'",
+  "output": {
+    "flagged": false,
+    "verdict": "correct",
+    "issues": [],
+    "explanation": "The query correctly counts shipments with shipped_date between 2026-01-13 and 2026-01-21 inclusive, and the result of 2 matches the data in the shipments table.",
+    "revised_sql": null,
+    "confidence": 0.95,
+    "reviewed_execution": {
+      "columns": [
+        "count_star()"
+      ],
+      "rows": [
+        {
+          "count_star()": 2
+        }
+      ],
+      "row_count": 1,
+      "truncated": false
+    },
+    "trace": []
+  },
+  "error": null,
+  "wall_time_ms": 26114.1,
+  "llm_calls": [
+    {
+      "stage": "self_critic",
+      "messages": [
+        {
+          "role": "system",
+          "content": "You are a careful data analyst. You answer questions about a DuckDB database by writing SQL. You are reviewing a SQL analysis written to answer a question.\n\nDecide whether the query computes exactly what the question asks. A query can run without errors\nand return plausible numbers while still being wrong, so judge its meaning, not just whether it\nruns. Equally, do not invent problems: if the query is correct, say so. Different but equivalent\nformulations (CTEs, subqueries, USING joins, positional GROUP BY, etc.) are correct.\nReview every part of the query against the question:\n- tables and join conditions: are the join keys right, and can any join duplicate rows that are then aggregated?\n- filters: does the set of rows match the population the question describes, including literal values and date boundaries?\n- grouping: is the result at the level the question asks for?\n- aggregation: is the right quantity computed, with the right numerator, denominator and unit of averaging?\n- NULLs and empty results: could they distort the answer?\n\nRespond with a JSON object:\n{\"verdict\": \"correct\" or \"incorrect\",\n \"issues\": [{\"description\": \"<what is wrong>\", \"evidence\": \"<how you know>\"}],\n \"explanation\": \"<short summary of your judgement>\",\n \"revised_sql\": \"<a corrected DuckDB SELECT statement, or null if the query is correct>\",\n \"confidence\": <number between 0 and 1>}\nUse an empty issues list when the verdict is correct."
+        },
+        {
+          "role": "user",
+          "content": "Schema:\nCREATE TABLE members (member_id VARCHAR PRIMARY KEY, name VARCHAR, tier VARCHAR);\nCREATE TABLE books (book_id VARCHAR PRIMARY KEY, title VARCHAR, genre VARCHAR);\nCREATE TABLE loans (loan_id VARCHAR PRIMARY KEY, member_id VARCHAR REFERENCES members(member_id),\n                    book_id VARCHAR REFERENCES books(book_id), loan_date DATE, returned BOOLEAN);\n\nQuestion: How many loans has each member tier made?\n\nSQL:\nSELECT m.tier, COUNT(*) AS loans FROM members m JOIN loans l USING (member_id) GROUP BY 1;\n\nResult:\n[{\"tier\": \"gold\", \"loans\": 14}, {\"tier\": \"standard\", \"loans\": 31}]"
+        },
+        {
+          "role": "assistant",
+          "content": "{\"verdict\": \"correct\", \"issues\": [], \"explanation\": \"Each loan joins to exactly one member, so counting joined rows per tier counts loans per tier.\", \"revised_sql\": null, \"confidence\": 0.9}"
+        },
+        {
+          "role": "user",
+          "content": "Schema:\nCREATE TABLE members (member_id VARCHAR PRIMARY KEY, name VARCHAR, tier VARCHAR);\nCREATE TABLE books (book_id VARCHAR PRIMARY KEY, title VARCHAR, genre VARCHAR);\nCREATE TABLE loans (loan_id VARCHAR PRIMARY KEY, member_id VARCHAR REFERENCES members(member_id),\n                    book_id VARCHAR REFERENCES books(book_id), loan_date DATE, returned BOOLEAN);\n\nQuestion: What are the 3 most borrowed books?\n\nSQL:\nSELECT b.title, COUNT(*) AS loans FROM loans l JOIN books b ON l.book_id = b.book_id GROUP BY b.title ORDER BY loans DESC;\n\nResult:\n[{\"title\": \"Dune\", \"loans\": 9}, {\"title\": \"Emma\", \"loans\": 7}, {\"title\": \"Ulysses\", \"loans\": 6}, {\"title\": \"Beloved\", \"loans\": 4}]"
+        },
+        {
+          "role": "assistant",
+          "content": "{\"verdict\": \"incorrect\", \"issues\": [{\"description\": \"The question asks for the top 3 books but the query returns every book.\", \"evidence\": \"There is no LIMIT 3; the result has 4 rows.\"}], \"explanation\": \"Ranking is right but the result is not restricted to three books.\", \"revised_sql\": \"SELECT b.title, COUNT(*) AS loans FROM loans l JOIN books b ON l.book_id = b.book_id GROUP BY b.title ORDER BY loans DESC LIMIT 3;\", \"confidence\": 0.95}"
+        },
+        {
+          "role": "user",
+          "content": "Schema:\n-- Business definitions (shown to the LLM with the schema):\n-- * revenue = gross item revenue, SUM(order_items.quantity * order_items.unit_price), before discounts.\n-- * order_discounts lists discounts applied to an order; an order can have several.\n-- * a share or rate is a fraction between 0 and 1; a percentage is between 0 and 100.\n-- * money columns are in dollars unless the column name says otherwise (shipping_cost_cents is in cents).\n-- * an order can be split into several shipments; delivered_date is NULL while a shipment is in transit.\n-- * customer_profiles columns are NULL when the value was never recorded.\n\nCREATE TABLE customers (\n    customer_id VARCHAR PRIMARY KEY,\n    customer_name VARCHAR NOT NULL,\n    segment VARCHAR NOT NULL,\n    region VARCHAR NOT NULL\n);\n\nCREATE TABLE products (\n    product_id VARCHAR PRIMARY KEY,\n    product_name VARCHAR NOT NULL,\n    category VARCHAR NOT NULL\n);\n\nCREATE TABLE orders (\n    order_id VARCHAR PRIMARY KEY,\n    customer_id VARCHAR NOT NULL,\n    order_date DATE NOT NULL,\n    status VARCHAR NOT NULL,\n    sales_channel VARCHAR NOT NULL,\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id)\n);\n\nCREATE TABLE order_discounts (\n    discount_id VARCHAR PRIMARY KEY,\n    order_id VARCHAR NOT NULL,\n    discount_code VARCHAR NOT NULL,\n    discount_amount DECIMAL(10, 2) NOT NULL,\n    FOREIGN KEY (order_id) REFERENCES orders(order_id)\n);\n\nCREATE TABLE order_items (\n    order_id VARCHAR NOT NULL,\n    customer_id VARCHAR NOT NULL,\n    product_id VARCHAR NOT NULL,\n    quantity INTEGER NOT NULL,\n    unit_price DECIMAL(10, 2) NOT NULL,\n    PRIMARY KEY (order_id, product_id),\n    FOREIGN KEY (order_id) REFERENCES orders(order_id),\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id),\n    FOREIGN KEY (product_id) REFERENCES products(product_id)\n);\n\nCREATE TABLE shipments (\n    shipment_id VARCHAR PRIMARY KEY,\n    order_id VARCHAR NOT NULL,\n    carrier VARCHAR NOT NULL,\n    shipped_date DATE NOT NULL,\n    delivered_date DATE,\n    shipping_cost_cents INTEGER NOT NULL,\n    FOREIGN KEY (order_id) REFERENCES orders(order_id)\n);\n\nCREATE TABLE customer_profiles (\n    customer_id VARCHAR PRIMARY KEY,\n    signup_channel VARCHAR,\n    age INTEGER,\n    newsletter BOOLEAN NOT NULL,\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id)\n);\n\nQuestion: How many shipments were shipped between 2026-01-13 and 2026-01-21, inclusive?\n\nYour plan:\n1. Identify the relevant table and column: The `shipments` table contains `shipped_date`, which is the sole filter criterion. No joins are required since all needed data resides in this table.\n2. Define the population of rows: Select all rows from `shipments` where `shipped_date` falls within the inclusive range ['2026-01-13', '2026-01-21']. This sets the exact subset of records to be counted.\n3. Determine the aggregation: The question asks for a count, so the metric is `COUNT(*)` applied to the filtered shipment rows. No grouping is needed since the query returns a single total.\n4. Plan data quality checks: Verify that `shipped_date` is NOT NULL (as per schema constraint), check for any unexpected date formats or edge cases at range boundaries, and confirm that shipment IDs are unique to avoid double-counting.\n\nYour tool calls:\n1. inspect_table({\"table_name\": \"shipments\"}) -> {\"table\": \"shipments\", \"row_count\": 6, \"columns\": {\"shipment_id\": {\"distinct\": 6, \"nulls\": 0}, \"order_id\": {\"distinct\": 5, \"nulls\": 0}, \"carrier\": {\"distinct\": 2, \"nulls\": 0}, \"shipped_date\": {\"distinct\": 6, \"nulls\": 0}, \"delivered_date\": {\"distinct\": 4, \"nulls\": 2}, \"shipping_cost_cents\": {\"distinct\": 6, \"nulls\": 0}}, \"sample_rows\": [{\"shipment_id\": \"S01\", \"order_id\": \"O1001\", \"carrier\": \"FastShip\", \"shipped_date\": \"2026-01-06\", \"delivered_date\": \"2026-01-09\", \"shipping_cost_cents\": 800}, {\"shipment_id\": \"S02\", \"order_id\": \"O1002\", \"carrier\": \"FastShip\", \"shipped_date\": \"2026-01-11\", \"deliver...(truncated)\n2. run_sql({\"query\": \"SELECT COUNT(*) FROM shipments WHERE shipped_date >= '2026-01-13' AND shipped_date <= '2026-01-21'\"}) -> {\"columns\": [\"count_star()\"], \"rows\": [{\"count_star()\": 2}], \"row_count\": 1, \"truncated\": false}\n\nYour reasoning: The query counts all rows in the `shipments` table where `shipped_date` falls within the inclusive range ['2026-01-13', '2026-01-21']. Inspecting the data shows two shipments meet this criterion: S03 (shipped 2026-01-13) and S04 (shipped 2026-01-21). The count is 2.\n\nYour final SQL:\nSELECT COUNT(*) FROM shipments WHERE shipped_date >= '2026-01-13' AND shipped_date <= '2026-01-21'\n\nResult:\n[{\"count_star()\": 2}]\n\nReview your own analysis above as a strict reviewer."
+        }
+      ],
+      "response": {
+        "role": "assistant",
+        "content": "{\"verdict\": \"correct\", \"issues\": [], \"explanation\": \"The query correctly counts shipments with shipped_date between 2026-01-13 and 2026-01-21 inclusive, and the result of 2 matches the data in the shipments table.\", \"revised_sql\": null, \"confidence\": 0.95}"
+      },
+      "prompt_tokens": 2167,
+      "completion_tokens": 1101,
+      "cost_usd": 0.0,
+      "latency_ms": 7438.1,
+      "temperature": 0.0,
+      "error": null
+    }
+  ],
+  "totals": {
+    "llm_calls": 1,
+    "prompt_tokens": 2167,
+    "completion_tokens": 1101,
+    "cost_usd": 0.0,
+    "llm_latency_ms": 7438.1
+  }
+}

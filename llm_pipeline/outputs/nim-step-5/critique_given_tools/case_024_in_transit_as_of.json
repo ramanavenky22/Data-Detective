@@ -1,0 +1,425 @@
+{
+  "case_id": "case_024_in_transit_as_of",
+  "mode": "critique_given_tools",
+  "model": "nim-step-5",
+  "model_id": "stepfun-ai/step-5-preview",
+  "question": "How many shipments that had shipped by 2026-01-25 were still undelivered on 2026-01-25?",
+  "reviewed_sql": "SELECT COUNT(*) AS in_transit FROM shipments WHERE shipped_date <= DATE '2026-01-25' AND delivered_date IS NULL;",
+  "output": {
+    "flagged": true,
+    "verdict": "incorrect",
+    "issues": [
+      {
+        "description": "The query only counts shipments whose delivered_date is NULL, i.e. shipments still in transit at the time of the data snapshot. The question asks for a point-in-time count as of 2026-01-25, which must also include shipments that were delivered after 2026-01-25 (they were undelivered on that date).",
+        "evidence": "Shipments S04 (shipped 2026-01-21, delivered 2026-01-28) and S06 (shipped 2026-01-22, delivered 2026-01-29) had shipped by 2026-01-25 but were delivered after it, so they were undelivered on 2026-01-25. The correct count is 4 (S02, S04, S06, S05), not 2."
+      }
+    ],
+    "explanation": "The filter `delivered_date IS NULL` answers 'currently in transit', not 'undelivered as of 2026-01-25'. A point-in-time undelivered test must be `delivered_date IS NULL OR delivered_date > DATE '2026-01-25'`.",
+    "revised_sql": "SELECT COUNT(*) AS in_transit FROM shipments WHERE shipped_date <= DATE '2026-01-25' AND (delivered_date IS NULL OR delivered_date > DATE '2026-01-25');",
+    "confidence": 0.97,
+    "reviewed_execution": {
+      "columns": [
+        "in_transit"
+      ],
+      "rows": [
+        {
+          "in_transit": 2
+        }
+      ],
+      "row_count": 1,
+      "truncated": false
+    },
+    "trace": [
+      {
+        "role": "critic",
+        "tool": "run_sql",
+        "arguments": {
+          "query": "SELECT * FROM shipments ORDER BY shipped_date"
+        },
+        "result": {
+          "columns": [
+            "shipment_id",
+            "order_id",
+            "carrier",
+            "shipped_date",
+            "delivered_date",
+            "shipping_cost_cents"
+          ],
+          "rows": [
+            {
+              "shipment_id": "S01",
+              "order_id": "O1001",
+              "carrier": "FastShip",
+              "shipped_date": "2026-01-06",
+              "delivered_date": "2026-01-09",
+              "shipping_cost_cents": 800
+            },
+            {
+              "shipment_id": "S02",
+              "order_id": "O1002",
+              "carrier": "FastShip",
+              "shipped_date": "2026-01-11",
+              "delivered_date": null,
+              "shipping_cost_cents": 500
+            },
+            {
+              "shipment_id": "S03",
+              "order_id": "O1003",
+              "carrier": "SlowPost",
+              "shipped_date": "2026-01-13",
+              "delivered_date": "2026-01-20",
+              "shipping_cost_cents": 300
+            },
+            {
+              "shipment_id": "S04",
+              "order_id": "O1005",
+              "carrier": "SlowPost",
+              "shipped_date": "2026-01-21",
+              "delivered_date": "2026-01-28",
+              "shipping_cost_cents": 1200
+            },
+            {
+              "shipment_id": "S06",
+              "order_id": "O1005",
+              "carrier": "SlowPost",
+              "shipped_date": "2026-01-22",
+              "delivered_date": "2026-01-29",
+              "shipping_cost_cents": 400
+            },
+            {
+              "shipment_id": "S05",
+              "order_id": "O1006",
+              "carrier": "FastShip",
+              "shipped_date": "2026-01-23",
+              "delivered_date": null,
+              "shipping_cost_cents": 600
+            }
+          ],
+          "row_count": 6,
+          "truncated": false
+        },
+        "latency_ms": 2.4
+      },
+      {
+        "role": "critic",
+        "tool": "run_sql",
+        "arguments": {
+          "query": "SELECT COUNT(*) AS total, COUNT(delivered_date) AS delivered, MIN(shipped_date) AS min_ship, MAX(shipped_date) AS max_ship, MIN(delivered_date) AS min_del, MAX(delivered_date) AS max_del FROM shipments"
+        },
+        "result": {
+          "columns": [
+            "total",
+            "delivered",
+            "min_ship",
+            "max_ship",
+            "min_del",
+            "max_del"
+          ],
+          "rows": [
+            {
+              "total": 6,
+              "delivered": 4,
+              "min_ship": "2026-01-06",
+              "max_ship": "2026-01-23",
+              "min_del": "2026-01-09",
+              "max_del": "2026-01-29"
+            }
+          ],
+          "row_count": 1,
+          "truncated": false
+        },
+        "latency_ms": 2.5
+      },
+      {
+        "role": "critic",
+        "tool": "run_sql",
+        "arguments": {
+          "query": "SELECT shipment_id, shipped_date, delivered_date FROM shipments WHERE shipped_date <= DATE '2026-01-25' AND (delivered_date IS NULL OR delivered_date > DATE '2026-01-25') ORDER BY shipped_date"
+        },
+        "result": {
+          "columns": [
+            "shipment_id",
+            "shipped_date",
+            "delivered_date"
+          ],
+          "rows": [
+            {
+              "shipment_id": "S02",
+              "shipped_date": "2026-01-11",
+              "delivered_date": null
+            },
+            {
+              "shipment_id": "S04",
+              "shipped_date": "2026-01-21",
+              "delivered_date": "2026-01-28"
+            },
+            {
+              "shipment_id": "S06",
+              "shipped_date": "2026-01-22",
+              "delivered_date": "2026-01-29"
+            },
+            {
+              "shipment_id": "S05",
+              "shipped_date": "2026-01-23",
+              "delivered_date": null
+            }
+          ],
+          "row_count": 4,
+          "truncated": false
+        },
+        "latency_ms": 3.0
+      }
+    ],
+    "revised_execution": {
+      "columns": [
+        "in_transit"
+      ],
+      "rows": [
+        {
+          "in_transit": 4
+        }
+      ],
+      "row_count": 1,
+      "truncated": false
+    }
+  },
+  "error": null,
+  "wall_time_ms": 41267.9,
+  "llm_calls": [
+    {
+      "stage": "critic",
+      "messages": [
+        {
+          "role": "system",
+          "content": "You are a careful data analyst. You answer questions about a DuckDB database by writing SQL. You are reviewing a SQL analysis written to answer a question.\n\nDecide whether the query computes exactly what the question asks. A query can run without errors\nand return plausible numbers while still being wrong, so judge its meaning, not just whether it\nruns. Equally, do not invent problems: if the query is correct, say so. Different but equivalent\nformulations (CTEs, subqueries, USING joins, positional GROUP BY, etc.) are correct.\nReview every part of the query against the question:\n- tables and join conditions: are the join keys right, and can any join duplicate rows that are then aggregated?\n- filters: does the set of rows match the population the question describes, including literal values and date boundaries?\n- grouping: is the result at the level the question asks for?\n- aggregation: is the right quantity computed, with the right numerator, denominator and unit of averaging?\n- NULLs and empty results: could they distort the answer?\n\nYou have tools to inspect the schema and data and to run read-only queries. Use them to test your doubts before deciding, then call submit_verdict."
+        },
+        {
+          "role": "user",
+          "content": "Schema:\nCREATE TABLE members (member_id VARCHAR PRIMARY KEY, name VARCHAR, tier VARCHAR);\nCREATE TABLE books (book_id VARCHAR PRIMARY KEY, title VARCHAR, genre VARCHAR);\nCREATE TABLE loans (loan_id VARCHAR PRIMARY KEY, member_id VARCHAR REFERENCES members(member_id),\n                    book_id VARCHAR REFERENCES books(book_id), loan_date DATE, returned BOOLEAN);\n\nQuestion: How many loans has each member tier made?\n\nSQL:\nSELECT m.tier, COUNT(*) AS loans FROM members m JOIN loans l USING (member_id) GROUP BY 1;\n\nResult:\n[{\"tier\": \"gold\", \"loans\": 14}, {\"tier\": \"standard\", \"loans\": 31}]"
+        },
+        {
+          "role": "assistant",
+          "content": "{\"verdict\": \"correct\", \"issues\": [], \"explanation\": \"Each loan joins to exactly one member, so counting joined rows per tier counts loans per tier.\", \"revised_sql\": null, \"confidence\": 0.9}"
+        },
+        {
+          "role": "user",
+          "content": "Schema:\nCREATE TABLE members (member_id VARCHAR PRIMARY KEY, name VARCHAR, tier VARCHAR);\nCREATE TABLE books (book_id VARCHAR PRIMARY KEY, title VARCHAR, genre VARCHAR);\nCREATE TABLE loans (loan_id VARCHAR PRIMARY KEY, member_id VARCHAR REFERENCES members(member_id),\n                    book_id VARCHAR REFERENCES books(book_id), loan_date DATE, returned BOOLEAN);\n\nQuestion: What are the 3 most borrowed books?\n\nSQL:\nSELECT b.title, COUNT(*) AS loans FROM loans l JOIN books b ON l.book_id = b.book_id GROUP BY b.title ORDER BY loans DESC;\n\nResult:\n[{\"title\": \"Dune\", \"loans\": 9}, {\"title\": \"Emma\", \"loans\": 7}, {\"title\": \"Ulysses\", \"loans\": 6}, {\"title\": \"Beloved\", \"loans\": 4}]"
+        },
+        {
+          "role": "assistant",
+          "content": "{\"verdict\": \"incorrect\", \"issues\": [{\"description\": \"The question asks for the top 3 books but the query returns every book.\", \"evidence\": \"There is no LIMIT 3; the result has 4 rows.\"}], \"explanation\": \"Ranking is right but the result is not restricted to three books.\", \"revised_sql\": \"SELECT b.title, COUNT(*) AS loans FROM loans l JOIN books b ON l.book_id = b.book_id GROUP BY b.title ORDER BY loans DESC LIMIT 3;\", \"confidence\": 0.95}"
+        },
+        {
+          "role": "user",
+          "content": "Schema:\n-- Business definitions (shown to the LLM with the schema):\n-- * revenue = gross item revenue, SUM(order_items.quantity * order_items.unit_price), before discounts.\n-- * order_discounts lists discounts applied to an order; an order can have several.\n-- * a share or rate is a fraction between 0 and 1; a percentage is between 0 and 100.\n-- * money columns are in dollars unless the column name says otherwise (shipping_cost_cents is in cents).\n-- * an order can be split into several shipments; delivered_date is NULL while a shipment is in transit.\n-- * customer_profiles columns are NULL when the value was never recorded.\n\nCREATE TABLE customers (\n    customer_id VARCHAR PRIMARY KEY,\n    customer_name VARCHAR NOT NULL,\n    segment VARCHAR NOT NULL,\n    region VARCHAR NOT NULL\n);\n\nCREATE TABLE products (\n    product_id VARCHAR PRIMARY KEY,\n    product_name VARCHAR NOT NULL,\n    category VARCHAR NOT NULL\n);\n\nCREATE TABLE orders (\n    order_id VARCHAR PRIMARY KEY,\n    customer_id VARCHAR NOT NULL,\n    order_date DATE NOT NULL,\n    status VARCHAR NOT NULL,\n    sales_channel VARCHAR NOT NULL,\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id)\n);\n\nCREATE TABLE order_discounts (\n    discount_id VARCHAR PRIMARY KEY,\n    order_id VARCHAR NOT NULL,\n    discount_code VARCHAR NOT NULL,\n    discount_amount DECIMAL(10, 2) NOT NULL,\n    FOREIGN KEY (order_id) REFERENCES orders(order_id)\n);\n\nCREATE TABLE order_items (\n    order_id VARCHAR NOT NULL,\n    customer_id VARCHAR NOT NULL,\n    product_id VARCHAR NOT NULL,\n    quantity INTEGER NOT NULL,\n    unit_price DECIMAL(10, 2) NOT NULL,\n    PRIMARY KEY (order_id, product_id),\n    FOREIGN KEY (order_id) REFERENCES orders(order_id),\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id),\n    FOREIGN KEY (product_id) REFERENCES products(product_id)\n);\n\nCREATE TABLE shipments (\n    shipment_id VARCHAR PRIMARY KEY,\n    order_id VARCHAR NOT NULL,\n    carrier VARCHAR NOT NULL,\n    shipped_date DATE NOT NULL,\n    delivered_date DATE,\n    shipping_cost_cents INTEGER NOT NULL,\n    FOREIGN KEY (order_id) REFERENCES orders(order_id)\n);\n\nCREATE TABLE customer_profiles (\n    customer_id VARCHAR PRIMARY KEY,\n    signup_channel VARCHAR,\n    age INTEGER,\n    newsletter BOOLEAN NOT NULL,\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id)\n);\n\nQuestion: How many shipments that had shipped by 2026-01-25 were still undelivered on 2026-01-25?\n\nSQL:\nSELECT COUNT(*) AS in_transit FROM shipments WHERE shipped_date <= DATE '2026-01-25' AND delivered_date IS NULL;\n\nResult:\n[{\"in_transit\": 2}]"
+        }
+      ],
+      "response": {
+        "role": "assistant",
+        "content": "",
+        "tool_calls": [
+          {
+            "id": "call-3705cf06-434a-4f29-a00d-2d2523ff01d5",
+            "type": "function",
+            "function": {
+              "name": "run_sql",
+              "arguments": "{\"query\":\"SELECT * FROM shipments ORDER BY shipped_date\"}"
+            }
+          },
+          {
+            "id": "call-5c0ce6a2-2e88-4b16-8322-8c04cdc7c622",
+            "type": "function",
+            "function": {
+              "name": "run_sql",
+              "arguments": "{\"query\":\"SELECT COUNT(*) AS total, COUNT(delivered_date) AS delivered, MIN(shipped_date) AS min_ship, MAX(shipped_date) AS max_ship, MIN(delivered_date) AS min_del, MAX(delivered_date) AS max_del FROM shipments\"}"
+            }
+          }
+        ]
+      },
+      "prompt_tokens": 1892,
+      "completion_tokens": 731,
+      "cost_usd": 0.0,
+      "latency_ms": 12324.2,
+      "temperature": 0.0,
+      "error": null
+    },
+    {
+      "stage": "critic",
+      "messages": [
+        {
+          "role": "system",
+          "content": "You are a careful data analyst. You answer questions about a DuckDB database by writing SQL. You are reviewing a SQL analysis written to answer a question.\n\nDecide whether the query computes exactly what the question asks. A query can run without errors\nand return plausible numbers while still being wrong, so judge its meaning, not just whether it\nruns. Equally, do not invent problems: if the query is correct, say so. Different but equivalent\nformulations (CTEs, subqueries, USING joins, positional GROUP BY, etc.) are correct.\nReview every part of the query against the question:\n- tables and join conditions: are the join keys right, and can any join duplicate rows that are then aggregated?\n- filters: does the set of rows match the population the question describes, including literal values and date boundaries?\n- grouping: is the result at the level the question asks for?\n- aggregation: is the right quantity computed, with the right numerator, denominator and unit of averaging?\n- NULLs and empty results: could they distort the answer?\n\nYou have tools to inspect the schema and data and to run read-only queries. Use them to test your doubts before deciding, then call submit_verdict."
+        },
+        {
+          "role": "user",
+          "content": "Schema:\nCREATE TABLE members (member_id VARCHAR PRIMARY KEY, name VARCHAR, tier VARCHAR);\nCREATE TABLE books (book_id VARCHAR PRIMARY KEY, title VARCHAR, genre VARCHAR);\nCREATE TABLE loans (loan_id VARCHAR PRIMARY KEY, member_id VARCHAR REFERENCES members(member_id),\n                    book_id VARCHAR REFERENCES books(book_id), loan_date DATE, returned BOOLEAN);\n\nQuestion: How many loans has each member tier made?\n\nSQL:\nSELECT m.tier, COUNT(*) AS loans FROM members m JOIN loans l USING (member_id) GROUP BY 1;\n\nResult:\n[{\"tier\": \"gold\", \"loans\": 14}, {\"tier\": \"standard\", \"loans\": 31}]"
+        },
+        {
+          "role": "assistant",
+          "content": "{\"verdict\": \"correct\", \"issues\": [], \"explanation\": \"Each loan joins to exactly one member, so counting joined rows per tier counts loans per tier.\", \"revised_sql\": null, \"confidence\": 0.9}"
+        },
+        {
+          "role": "user",
+          "content": "Schema:\nCREATE TABLE members (member_id VARCHAR PRIMARY KEY, name VARCHAR, tier VARCHAR);\nCREATE TABLE books (book_id VARCHAR PRIMARY KEY, title VARCHAR, genre VARCHAR);\nCREATE TABLE loans (loan_id VARCHAR PRIMARY KEY, member_id VARCHAR REFERENCES members(member_id),\n                    book_id VARCHAR REFERENCES books(book_id), loan_date DATE, returned BOOLEAN);\n\nQuestion: What are the 3 most borrowed books?\n\nSQL:\nSELECT b.title, COUNT(*) AS loans FROM loans l JOIN books b ON l.book_id = b.book_id GROUP BY b.title ORDER BY loans DESC;\n\nResult:\n[{\"title\": \"Dune\", \"loans\": 9}, {\"title\": \"Emma\", \"loans\": 7}, {\"title\": \"Ulysses\", \"loans\": 6}, {\"title\": \"Beloved\", \"loans\": 4}]"
+        },
+        {
+          "role": "assistant",
+          "content": "{\"verdict\": \"incorrect\", \"issues\": [{\"description\": \"The question asks for the top 3 books but the query returns every book.\", \"evidence\": \"There is no LIMIT 3; the result has 4 rows.\"}], \"explanation\": \"Ranking is right but the result is not restricted to three books.\", \"revised_sql\": \"SELECT b.title, COUNT(*) AS loans FROM loans l JOIN books b ON l.book_id = b.book_id GROUP BY b.title ORDER BY loans DESC LIMIT 3;\", \"confidence\": 0.95}"
+        },
+        {
+          "role": "user",
+          "content": "Schema:\n-- Business definitions (shown to the LLM with the schema):\n-- * revenue = gross item revenue, SUM(order_items.quantity * order_items.unit_price), before discounts.\n-- * order_discounts lists discounts applied to an order; an order can have several.\n-- * a share or rate is a fraction between 0 and 1; a percentage is between 0 and 100.\n-- * money columns are in dollars unless the column name says otherwise (shipping_cost_cents is in cents).\n-- * an order can be split into several shipments; delivered_date is NULL while a shipment is in transit.\n-- * customer_profiles columns are NULL when the value was never recorded.\n\nCREATE TABLE customers (\n    customer_id VARCHAR PRIMARY KEY,\n    customer_name VARCHAR NOT NULL,\n    segment VARCHAR NOT NULL,\n    region VARCHAR NOT NULL\n);\n\nCREATE TABLE products (\n    product_id VARCHAR PRIMARY KEY,\n    product_name VARCHAR NOT NULL,\n    category VARCHAR NOT NULL\n);\n\nCREATE TABLE orders (\n    order_id VARCHAR PRIMARY KEY,\n    customer_id VARCHAR NOT NULL,\n    order_date DATE NOT NULL,\n    status VARCHAR NOT NULL,\n    sales_channel VARCHAR NOT NULL,\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id)\n);\n\nCREATE TABLE order_discounts (\n    discount_id VARCHAR PRIMARY KEY,\n    order_id VARCHAR NOT NULL,\n    discount_code VARCHAR NOT NULL,\n    discount_amount DECIMAL(10, 2) NOT NULL,\n    FOREIGN KEY (order_id) REFERENCES orders(order_id)\n);\n\nCREATE TABLE order_items (\n    order_id VARCHAR NOT NULL,\n    customer_id VARCHAR NOT NULL,\n    product_id VARCHAR NOT NULL,\n    quantity INTEGER NOT NULL,\n    unit_price DECIMAL(10, 2) NOT NULL,\n    PRIMARY KEY (order_id, product_id),\n    FOREIGN KEY (order_id) REFERENCES orders(order_id),\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id),\n    FOREIGN KEY (product_id) REFERENCES products(product_id)\n);\n\nCREATE TABLE shipments (\n    shipment_id VARCHAR PRIMARY KEY,\n    order_id VARCHAR NOT NULL,\n    carrier VARCHAR NOT NULL,\n    shipped_date DATE NOT NULL,\n    delivered_date DATE,\n    shipping_cost_cents INTEGER NOT NULL,\n    FOREIGN KEY (order_id) REFERENCES orders(order_id)\n);\n\nCREATE TABLE customer_profiles (\n    customer_id VARCHAR PRIMARY KEY,\n    signup_channel VARCHAR,\n    age INTEGER,\n    newsletter BOOLEAN NOT NULL,\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id)\n);\n\nQuestion: How many shipments that had shipped by 2026-01-25 were still undelivered on 2026-01-25?\n\nSQL:\nSELECT COUNT(*) AS in_transit FROM shipments WHERE shipped_date <= DATE '2026-01-25' AND delivered_date IS NULL;\n\nResult:\n[{\"in_transit\": 2}]"
+        },
+        {
+          "role": "assistant",
+          "content": "",
+          "tool_calls": [
+            {
+              "id": "call-3705cf06-434a-4f29-a00d-2d2523ff01d5",
+              "type": "function",
+              "function": {
+                "name": "run_sql",
+                "arguments": "{\"query\":\"SELECT * FROM shipments ORDER BY shipped_date\"}"
+              }
+            },
+            {
+              "id": "call-5c0ce6a2-2e88-4b16-8322-8c04cdc7c622",
+              "type": "function",
+              "function": {
+                "name": "run_sql",
+                "arguments": "{\"query\":\"SELECT COUNT(*) AS total, COUNT(delivered_date) AS delivered, MIN(shipped_date) AS min_ship, MAX(shipped_date) AS max_ship, MIN(delivered_date) AS min_del, MAX(delivered_date) AS max_del FROM shipments\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call-3705cf06-434a-4f29-a00d-2d2523ff01d5",
+          "content": "{\"columns\": [\"shipment_id\", \"order_id\", \"carrier\", \"shipped_date\", \"delivered_date\", \"shipping_cost_cents\"], \"rows\": [{\"shipment_id\": \"S01\", \"order_id\": \"O1001\", \"carrier\": \"FastShip\", \"shipped_date\": \"2026-01-06\", \"delivered_date\": \"2026-01-09\", \"shipping_cost_cents\": 800}, {\"shipment_id\": \"S02\", \"order_id\": \"O1002\", \"carrier\": \"FastShip\", \"shipped_date\": \"2026-01-11\", \"delivered_date\": null, \"shipping_cost_cents\": 500}, {\"shipment_id\": \"S03\", \"order_id\": \"O1003\", \"carrier\": \"SlowPost\", \"shipped_date\": \"2026-01-13\", \"delivered_date\": \"2026-01-20\", \"shipping_cost_cents\": 300}, {\"shipment_id\": \"S04\", \"order_id\": \"O1005\", \"carrier\": \"SlowPost\", \"shipped_date\": \"2026-01-21\", \"delivered_date\": \"2026-01-28\", \"shipping_cost_cents\": 1200}, {\"shipment_id\": \"S06\", \"order_id\": \"O1005\", \"carrier\": \"SlowPost\", \"shipped_date\": \"2026-01-22\", \"delivered_date\": \"2026-01-29\", \"shipping_cost_cents\": 400}, {\"shipment_id\": \"S05\", \"order_id\": \"O1006\", \"carrier\": \"FastShip\", \"shipped_date\": \"2026-01-23\", \"delivered_date\": null, \"shipping_cost_cents\": 600}], \"row_count\": 6, \"truncated\": false}"
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call-5c0ce6a2-2e88-4b16-8322-8c04cdc7c622",
+          "content": "{\"columns\": [\"total\", \"delivered\", \"min_ship\", \"max_ship\", \"min_del\", \"max_del\"], \"rows\": [{\"total\": 6, \"delivered\": 4, \"min_ship\": \"2026-01-06\", \"max_ship\": \"2026-01-23\", \"min_del\": \"2026-01-09\", \"max_del\": \"2026-01-29\"}], \"row_count\": 1, \"truncated\": false}"
+        }
+      ],
+      "response": {
+        "role": "assistant",
+        "content": "",
+        "tool_calls": [
+          {
+            "id": "call-c862a0f6-3e52-47aa-84fe-ad456be9a5ee",
+            "type": "function",
+            "function": {
+              "name": "run_sql",
+              "arguments": "{\"query\":\"SELECT shipment_id, shipped_date, delivered_date FROM shipments WHERE shipped_date <= DATE '2026-01-25' AND (delivered_date IS NULL OR delivered_date > DATE '2026-01-25') ORDER BY shipped_date\"}"
+            }
+          }
+        ]
+      },
+      "prompt_tokens": 2547,
+      "completion_tokens": 307,
+      "cost_usd": 0.0,
+      "latency_ms": 5054.7,
+      "temperature": 0.0,
+      "error": null
+    },
+    {
+      "stage": "critic",
+      "messages": [
+        {
+          "role": "system",
+          "content": "You are a careful data analyst. You answer questions about a DuckDB database by writing SQL. You are reviewing a SQL analysis written to answer a question.\n\nDecide whether the query computes exactly what the question asks. A query can run without errors\nand return plausible numbers while still being wrong, so judge its meaning, not just whether it\nruns. Equally, do not invent problems: if the query is correct, say so. Different but equivalent\nformulations (CTEs, subqueries, USING joins, positional GROUP BY, etc.) are correct.\nReview every part of the query against the question:\n- tables and join conditions: are the join keys right, and can any join duplicate rows that are then aggregated?\n- filters: does the set of rows match the population the question describes, including literal values and date boundaries?\n- grouping: is the result at the level the question asks for?\n- aggregation: is the right quantity computed, with the right numerator, denominator and unit of averaging?\n- NULLs and empty results: could they distort the answer?\n\nYou have tools to inspect the schema and data and to run read-only queries. Use them to test your doubts before deciding, then call submit_verdict."
+        },
+        {
+          "role": "user",
+          "content": "Schema:\nCREATE TABLE members (member_id VARCHAR PRIMARY KEY, name VARCHAR, tier VARCHAR);\nCREATE TABLE books (book_id VARCHAR PRIMARY KEY, title VARCHAR, genre VARCHAR);\nCREATE TABLE loans (loan_id VARCHAR PRIMARY KEY, member_id VARCHAR REFERENCES members(member_id),\n                    book_id VARCHAR REFERENCES books(book_id), loan_date DATE, returned BOOLEAN);\n\nQuestion: How many loans has each member tier made?\n\nSQL:\nSELECT m.tier, COUNT(*) AS loans FROM members m JOIN loans l USING (member_id) GROUP BY 1;\n\nResult:\n[{\"tier\": \"gold\", \"loans\": 14}, {\"tier\": \"standard\", \"loans\": 31}]"
+        },
+        {
+          "role": "assistant",
+          "content": "{\"verdict\": \"correct\", \"issues\": [], \"explanation\": \"Each loan joins to exactly one member, so counting joined rows per tier counts loans per tier.\", \"revised_sql\": null, \"confidence\": 0.9}"
+        },
+        {
+          "role": "user",
+          "content": "Schema:\nCREATE TABLE members (member_id VARCHAR PRIMARY KEY, name VARCHAR, tier VARCHAR);\nCREATE TABLE books (book_id VARCHAR PRIMARY KEY, title VARCHAR, genre VARCHAR);\nCREATE TABLE loans (loan_id VARCHAR PRIMARY KEY, member_id VARCHAR REFERENCES members(member_id),\n                    book_id VARCHAR REFERENCES books(book_id), loan_date DATE, returned BOOLEAN);\n\nQuestion: What are the 3 most borrowed books?\n\nSQL:\nSELECT b.title, COUNT(*) AS loans FROM loans l JOIN books b ON l.book_id = b.book_id GROUP BY b.title ORDER BY loans DESC;\n\nResult:\n[{\"title\": \"Dune\", \"loans\": 9}, {\"title\": \"Emma\", \"loans\": 7}, {\"title\": \"Ulysses\", \"loans\": 6}, {\"title\": \"Beloved\", \"loans\": 4}]"
+        },
+        {
+          "role": "assistant",
+          "content": "{\"verdict\": \"incorrect\", \"issues\": [{\"description\": \"The question asks for the top 3 books but the query returns every book.\", \"evidence\": \"There is no LIMIT 3; the result has 4 rows.\"}], \"explanation\": \"Ranking is right but the result is not restricted to three books.\", \"revised_sql\": \"SELECT b.title, COUNT(*) AS loans FROM loans l JOIN books b ON l.book_id = b.book_id GROUP BY b.title ORDER BY loans DESC LIMIT 3;\", \"confidence\": 0.95}"
+        },
+        {
+          "role": "user",
+          "content": "Schema:\n-- Business definitions (shown to the LLM with the schema):\n-- * revenue = gross item revenue, SUM(order_items.quantity * order_items.unit_price), before discounts.\n-- * order_discounts lists discounts applied to an order; an order can have several.\n-- * a share or rate is a fraction between 0 and 1; a percentage is between 0 and 100.\n-- * money columns are in dollars unless the column name says otherwise (shipping_cost_cents is in cents).\n-- * an order can be split into several shipments; delivered_date is NULL while a shipment is in transit.\n-- * customer_profiles columns are NULL when the value was never recorded.\n\nCREATE TABLE customers (\n    customer_id VARCHAR PRIMARY KEY,\n    customer_name VARCHAR NOT NULL,\n    segment VARCHAR NOT NULL,\n    region VARCHAR NOT NULL\n);\n\nCREATE TABLE products (\n    product_id VARCHAR PRIMARY KEY,\n    product_name VARCHAR NOT NULL,\n    category VARCHAR NOT NULL\n);\n\nCREATE TABLE orders (\n    order_id VARCHAR PRIMARY KEY,\n    customer_id VARCHAR NOT NULL,\n    order_date DATE NOT NULL,\n    status VARCHAR NOT NULL,\n    sales_channel VARCHAR NOT NULL,\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id)\n);\n\nCREATE TABLE order_discounts (\n    discount_id VARCHAR PRIMARY KEY,\n    order_id VARCHAR NOT NULL,\n    discount_code VARCHAR NOT NULL,\n    discount_amount DECIMAL(10, 2) NOT NULL,\n    FOREIGN KEY (order_id) REFERENCES orders(order_id)\n);\n\nCREATE TABLE order_items (\n    order_id VARCHAR NOT NULL,\n    customer_id VARCHAR NOT NULL,\n    product_id VARCHAR NOT NULL,\n    quantity INTEGER NOT NULL,\n    unit_price DECIMAL(10, 2) NOT NULL,\n    PRIMARY KEY (order_id, product_id),\n    FOREIGN KEY (order_id) REFERENCES orders(order_id),\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id),\n    FOREIGN KEY (product_id) REFERENCES products(product_id)\n);\n\nCREATE TABLE shipments (\n    shipment_id VARCHAR PRIMARY KEY,\n    order_id VARCHAR NOT NULL,\n    carrier VARCHAR NOT NULL,\n    shipped_date DATE NOT NULL,\n    delivered_date DATE,\n    shipping_cost_cents INTEGER NOT NULL,\n    FOREIGN KEY (order_id) REFERENCES orders(order_id)\n);\n\nCREATE TABLE customer_profiles (\n    customer_id VARCHAR PRIMARY KEY,\n    signup_channel VARCHAR,\n    age INTEGER,\n    newsletter BOOLEAN NOT NULL,\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id)\n);\n\nQuestion: How many shipments that had shipped by 2026-01-25 were still undelivered on 2026-01-25?\n\nSQL:\nSELECT COUNT(*) AS in_transit FROM shipments WHERE shipped_date <= DATE '2026-01-25' AND delivered_date IS NULL;\n\nResult:\n[{\"in_transit\": 2}]"
+        },
+        {
+          "role": "assistant",
+          "content": "",
+          "tool_calls": [
+            {
+              "id": "call-3705cf06-434a-4f29-a00d-2d2523ff01d5",
+              "type": "function",
+              "function": {
+                "name": "run_sql",
+                "arguments": "{\"query\":\"SELECT * FROM shipments ORDER BY shipped_date\"}"
+              }
+            },
+            {
+              "id": "call-5c0ce6a2-2e88-4b16-8322-8c04cdc7c622",
+              "type": "function",
+              "function": {
+                "name": "run_sql",
+                "arguments": "{\"query\":\"SELECT COUNT(*) AS total, COUNT(delivered_date) AS delivered, MIN(shipped_date) AS min_ship, MAX(shipped_date) AS max_ship, MIN(delivered_date) AS min_del, MAX(delivered_date) AS max_del FROM shipments\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call-3705cf06-434a-4f29-a00d-2d2523ff01d5",
+          "content": "{\"columns\": [\"shipment_id\", \"order_id\", \"carrier\", \"shipped_date\", \"delivered_date\", \"shipping_cost_cents\"], \"rows\": [{\"shipment_id\": \"S01\", \"order_id\": \"O1001\", \"carrier\": \"FastShip\", \"shipped_date\": \"2026-01-06\", \"delivered_date\": \"2026-01-09\", \"shipping_cost_cents\": 800}, {\"shipment_id\": \"S02\", \"order_id\": \"O1002\", \"carrier\": \"FastShip\", \"shipped_date\": \"2026-01-11\", \"delivered_date\": null, \"shipping_cost_cents\": 500}, {\"shipment_id\": \"S03\", \"order_id\": \"O1003\", \"carrier\": \"SlowPost\", \"shipped_date\": \"2026-01-13\", \"delivered_date\": \"2026-01-20\", \"shipping_cost_cents\": 300}, {\"shipment_id\": \"S04\", \"order_id\": \"O1005\", \"carrier\": \"SlowPost\", \"shipped_date\": \"2026-01-21\", \"delivered_date\": \"2026-01-28\", \"shipping_cost_cents\": 1200}, {\"shipment_id\": \"S06\", \"order_id\": \"O1005\", \"carrier\": \"SlowPost\", \"shipped_date\": \"2026-01-22\", \"delivered_date\": \"2026-01-29\", \"shipping_cost_cents\": 400}, {\"shipment_id\": \"S05\", \"order_id\": \"O1006\", \"carrier\": \"FastShip\", \"shipped_date\": \"2026-01-23\", \"delivered_date\": null, \"shipping_cost_cents\": 600}], \"row_count\": 6, \"truncated\": false}"
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call-5c0ce6a2-2e88-4b16-8322-8c04cdc7c622",
+          "content": "{\"columns\": [\"total\", \"delivered\", \"min_ship\", \"max_ship\", \"min_del\", \"max_del\"], \"rows\": [{\"total\": 6, \"delivered\": 4, \"min_ship\": \"2026-01-06\", \"max_ship\": \"2026-01-23\", \"min_del\": \"2026-01-09\", \"max_del\": \"2026-01-29\"}], \"row_count\": 1, \"truncated\": false}"
+        },
+        {
+          "role": "assistant",
+          "content": "",
+          "tool_calls": [
+            {
+              "id": "call-c862a0f6-3e52-47aa-84fe-ad456be9a5ee",
+              "type": "function",
+              "function": {
+                "name": "run_sql",
+                "arguments": "{\"query\":\"SELECT shipment_id, shipped_date, delivered_date FROM shipments WHERE shipped_date <= DATE '2026-01-25' AND (delivered_date IS NULL OR delivered_date > DATE '2026-01-25') ORDER BY shipped_date\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call-c862a0f6-3e52-47aa-84fe-ad456be9a5ee",
+          "content": "{\"columns\": [\"shipment_id\", \"shipped_date\", \"delivered_date\"], \"rows\": [{\"shipment_id\": \"S02\", \"shipped_date\": \"2026-01-11\", \"delivered_date\": null}, {\"shipment_id\": \"S04\", \"shipped_date\": \"2026-01-21\", \"delivered_date\": \"2026-01-28\"}, {\"shipment_id\": \"S06\", \"shipped_date\": \"2026-01-22\", \"delivered_date\": \"2026-01-29\"}, {\"shipment_id\": \"S05\", \"shipped_date\": \"2026-01-23\", \"delivered_date\": null}], \"row_count\": 4, \"truncated\": false}"
+        }
+      ],
+      "response": {
+        "role": "assistant",
+        "content": "{\"verdict\": \"incorrect\", \"issues\": [{\"description\": \"The query only counts shipments whose delivered_date is NULL, i.e. shipments still in transit at the time of the data snapshot. The question asks for a point-in-time count as of 2026-01-25, which must also include shipments that were delivered after 2026-01-25 (they were undelivered on that date).\", \"evidence\": \"Shipments S04 (shipped 2026-01-21, delivered 2026-01-28) and S06 (shipped 2026-01-22, delivered 2026-01-29) had shipped by 2026-01-25 but were delivered after it, so they were undelivered on 2026-01-25. The correct count is 4 (S02, S04, S06, S05), not 2.\"}], \"explanation\": \"The filter `delivered_date IS NULL` answers 'currently in transit', not 'undelivered as of 2026-01-25'. A point-in-time undelivered test must be `delivered_date IS NULL OR delivered_date > DATE '2026-01-25'`.\", \"revised_sql\": \"SELECT COUNT(*) AS in_transit FROM shipments WHERE shipped_date <= DATE '2026-01-25' AND (delivered_date IS NULL OR delivered_date > DATE '2026-01-25');\", \"confidence\": 0.97}"
+      },
+      "prompt_tokens": 2798,
+      "completion_tokens": 513,
+      "cost_usd": 0.0,
+      "latency_ms": 8763.0,
+      "temperature": 0.0,
+      "error": null
+    }
+  ],
+  "totals": {
+    "llm_calls": 3,
+    "prompt_tokens": 7237,
+    "completion_tokens": 1551,
+    "cost_usd": 0.0,
+    "llm_latency_ms": 26141.9
+  }
+}

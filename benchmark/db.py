@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import itertools
 import json
 import math
 import re
@@ -9,12 +10,15 @@ from decimal import Decimal
 from pathlib import Path
 
 import duckdb
+import sqlglot
+from sqlglot import exp
 
 BENCHMARK_DIR = Path(__file__).resolve().parent
 DATA_DIR = BENCHMARK_DIR / "data"
 CASES_DIR = BENCHMARK_DIR / "cases"
 SCHEMA_PATH = DATA_DIR / "schema.sql"
-TABLES = ("customers", "products", "orders", "order_discounts", "order_items")
+TABLES = ("customers", "products", "orders", "order_discounts", "order_items", "shipments",
+          "customer_profiles")
 
 
 def sql_string(value: str) -> str:
@@ -32,6 +36,29 @@ def connect() -> duckdb.DuckDBPyConnection:
             f"COPY {table_name} FROM {sql_string(str(csv_path))} (HEADER, DELIMITER ',')"
         )
     return connection
+
+
+_FORBIDDEN_NODES = (exp.Insert, exp.Update, exp.Delete, exp.Create, exp.Drop, exp.Alter, exp.Command,
+                    exp.Copy, exp.Pragma, exp.Set, exp.Merge)
+
+
+def check_read_only(sql: str) -> str | None:
+    """Return a rejection reason, or None if the SQL is a single read-only query.
+
+    Used both for the LLM's tool calls and before the verifier/evaluator execute a
+    candidate, so a generated DELETE or CREATE cannot change the shared benchmark data.
+    """
+    try:
+        statements = [s for s in sqlglot.parse(sql, read="duckdb") if s is not None]
+    except sqlglot.errors.SqlglotError as exc:  # ParseError and TokenError (e.g. unclosed quote)
+        return f"SQL parse error: {str(exc).splitlines()[0][:300]}"
+    if len(statements) != 1:
+        return "Exactly one SQL statement is allowed."
+    if not isinstance(statements[0], exp.Query):
+        return "Only SELECT queries are allowed."
+    if any(statements[0].find(node) for node in _FORBIDDEN_NODES):
+        return "Only SELECT queries are allowed."
+    return None
 
 
 def _plain(value):
@@ -85,6 +112,77 @@ def results_match_values(actual: list[dict], expected: list[dict], digits: int =
     if len(actual) != len(expected):
         return False
     return sorted(map(values, actual), key=repr) == sorted(map(values, expected), key=repr)
+
+
+def _decimals(value: float) -> int:
+    text = repr(float(value))
+    if "e" in text or "." not in text:
+        return 0 if "e" not in text else 6
+    return len(text.split(".")[1].rstrip("0"))
+
+
+def _values_agree(a, b) -> bool:
+    """Equal, with numbers compared at the precision of the less precise one (2 to 6 decimals),
+    so a candidate that rounds 66.666... to 66.67 or 0.6667 still agrees."""
+    if a is None or b is None:
+        return a is None and b is None
+    numeric = (int, float)
+    if isinstance(a, numeric) and isinstance(b, numeric) and not isinstance(a, bool) and not isinstance(b, bool):
+        if isinstance(a, float) and math.isnan(a) or isinstance(b, float) and math.isnan(b):
+            return False
+        digits = max(2, min(_decimals(a), _decimals(b), 6))
+        return round(float(a), digits) == round(float(b), digits)
+    return str(a) == str(b)
+
+
+def _rows_agree(actual: list[tuple], expected: list[tuple]) -> bool:
+    """Same number of rows and a one-to-one pairing of agreeing rows (row order ignored)."""
+    if len(actual) != len(expected):
+        return False
+    unused = list(range(len(actual)))
+    for row in expected:
+        match = next((i for i in unused if all(_values_agree(a, e) for a, e in zip(actual[i], row))), None)
+        if match is None:
+            return False
+        unused.remove(match)
+    return True
+
+
+def _contains_result(actual: list[dict], expected: list[dict]) -> bool:
+    """True if some choice of the candidate's columns, one per expected column, reproduces the
+    expected rows. Column names are ignored and extra candidate columns are allowed."""
+    if len(actual) != len(expected):
+        return False
+    if not expected:
+        return True
+    exp_cols = list(expected[0])
+    act_cols = list(actual[0]) if actual else []
+    if len(act_cols) < len(exp_cols):
+        return False
+    exp_rows = [tuple(r[c] for c in exp_cols) for r in expected]
+    for columns in itertools.permutations(act_cols, len(exp_cols)):
+        if _rows_agree([tuple(r[c] for c in columns) for r in actual], exp_rows):
+            return True
+    return False
+
+
+def candidate_answers_question(actual: list[dict], case: dict, digits: int = 6) -> bool:
+    """Grade externally generated SQL against a case.
+
+    Column names are ignored, extra columns in the candidate (e.g. a count shown next to the
+    revenue asked for) are allowed, and numbers agree at the precision of the less precise
+    value, at least 2 decimals. When the case lists `answer_columns`, the trusted result
+    restricted to those columns is also accepted, so a candidate may omit helper columns.
+    `digits` is kept for compatibility and unused.
+    """
+    expected = case["expected_correct_result"]
+    if _contains_result(actual, expected):
+        return True
+    columns = case.get("answer_columns")
+    if not columns:
+        return False
+    projected = [{c: row[c] for c in columns} for row in expected]
+    return _contains_result(actual, projected)
 
 
 def load_cases() -> list[dict]:

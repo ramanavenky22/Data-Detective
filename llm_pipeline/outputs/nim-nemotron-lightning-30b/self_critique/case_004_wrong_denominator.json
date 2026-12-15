@@ -1,0 +1,93 @@
+{
+  "case_id": "case_004_wrong_denominator",
+  "mode": "self_critique",
+  "model": "nim-nemotron-lightning-30b",
+  "model_id": "nvidia/nemotron-3.5-lightning-30b-a3b",
+  "question": "What percentage of completed orders belongs to each customer segment?",
+  "reviewed_sql": "SELECT c.segment, COUNT(DISTINCT o.order_id) AS completed_order_count\nFROM orders o\nJOIN customers c ON o.customer_id = c.customer_id\nWHERE o.status = 'completed'\nGROUP BY c.segment",
+  "output": {
+    "flagged": true,
+    "verdict": "incorrect",
+    "issues": [
+      {
+        "description": "The query returns counts of completed orders per segment but does not compute the percentage of completed orders that each segment represents, which is what the question asks for.",
+        "evidence": "The SELECT clause only includes segment and completed_order_count; there is no calculation of (segment count / total completed orders) * 100."
+      }
+    ],
+    "explanation": "The query correctly identifies completed orders and groups by segment, but it stops short of producing the required percentages. The final output therefore does not answer the question.",
+    "revised_sql": "SELECT c.segment,\n       COUNT(DISTINCT o.order_id) * 100.0 / total_completed.total AS percentage\nFROM orders o\nJOIN customers c ON o.customer_id = c.customer_id\nWHERE o.status = 'completed'\nCROSS JOIN (SELECT COUNT(*) AS total FROM orders WHERE status = 'completed') AS total_completed\nGROUP BY c.segment, total_completed.total;",
+    "confidence": 0.95,
+    "reviewed_execution": {
+      "columns": [
+        "segment",
+        "completed_order_count"
+      ],
+      "rows": [
+        {
+          "segment": "Premium",
+          "completed_order_count": 3
+        },
+        {
+          "segment": "Standard",
+          "completed_order_count": 2
+        }
+      ],
+      "row_count": 2,
+      "truncated": false
+    },
+    "trace": [],
+    "revised_execution": {
+      "error": "ParserException: Parser Error: syntax error at or near \"CROSS\""
+    }
+  },
+  "error": null,
+  "wall_time_ms": 18901.4,
+  "llm_calls": [
+    {
+      "stage": "self_critic",
+      "messages": [
+        {
+          "role": "system",
+          "content": "You are a careful data analyst. You answer questions about a DuckDB database by writing SQL. You are reviewing a SQL analysis written to answer a question.\n\nDecide whether the query computes exactly what the question asks. A query can run without errors\nand return plausible numbers while still being wrong, so judge its meaning, not just whether it\nruns. Equally, do not invent problems: if the query is correct, say so. Different but equivalent\nformulations (CTEs, subqueries, USING joins, positional GROUP BY, etc.) are correct.\nReview every part of the query against the question:\n- tables and join conditions: are the join keys right, and can any join duplicate rows that are then aggregated?\n- filters: does the set of rows match the population the question describes, including literal values and date boundaries?\n- grouping: is the result at the level the question asks for?\n- aggregation: is the right quantity computed, with the right numerator, denominator and unit of averaging?\n- NULLs and empty results: could they distort the answer?\n\nRespond with a JSON object:\n{\"verdict\": \"correct\" or \"incorrect\",\n \"issues\": [{\"description\": \"<what is wrong>\", \"evidence\": \"<how you know>\"}],\n \"explanation\": \"<short summary of your judgement>\",\n \"revised_sql\": \"<a corrected DuckDB SELECT statement, or null if the query is correct>\",\n \"confidence\": <number between 0 and 1>}\nUse an empty issues list when the verdict is correct."
+        },
+        {
+          "role": "user",
+          "content": "Schema:\nCREATE TABLE members (member_id VARCHAR PRIMARY KEY, name VARCHAR, tier VARCHAR);\nCREATE TABLE books (book_id VARCHAR PRIMARY KEY, title VARCHAR, genre VARCHAR);\nCREATE TABLE loans (loan_id VARCHAR PRIMARY KEY, member_id VARCHAR REFERENCES members(member_id),\n                    book_id VARCHAR REFERENCES books(book_id), loan_date DATE, returned BOOLEAN);\n\nQuestion: How many loans has each member tier made?\n\nSQL:\nSELECT m.tier, COUNT(*) AS loans FROM members m JOIN loans l USING (member_id) GROUP BY 1;\n\nResult:\n[{\"tier\": \"gold\", \"loans\": 14}, {\"tier\": \"standard\", \"loans\": 31}]"
+        },
+        {
+          "role": "assistant",
+          "content": "{\"verdict\": \"correct\", \"issues\": [], \"explanation\": \"Each loan joins to exactly one member, so counting joined rows per tier counts loans per tier.\", \"revised_sql\": null, \"confidence\": 0.9}"
+        },
+        {
+          "role": "user",
+          "content": "Schema:\nCREATE TABLE members (member_id VARCHAR PRIMARY KEY, name VARCHAR, tier VARCHAR);\nCREATE TABLE books (book_id VARCHAR PRIMARY KEY, title VARCHAR, genre VARCHAR);\nCREATE TABLE loans (loan_id VARCHAR PRIMARY KEY, member_id VARCHAR REFERENCES members(member_id),\n                    book_id VARCHAR REFERENCES books(book_id), loan_date DATE, returned BOOLEAN);\n\nQuestion: What are the 3 most borrowed books?\n\nSQL:\nSELECT b.title, COUNT(*) AS loans FROM loans l JOIN books b ON l.book_id = b.book_id GROUP BY b.title ORDER BY loans DESC;\n\nResult:\n[{\"title\": \"Dune\", \"loans\": 9}, {\"title\": \"Emma\", \"loans\": 7}, {\"title\": \"Ulysses\", \"loans\": 6}, {\"title\": \"Beloved\", \"loans\": 4}]"
+        },
+        {
+          "role": "assistant",
+          "content": "{\"verdict\": \"incorrect\", \"issues\": [{\"description\": \"The question asks for the top 3 books but the query returns every book.\", \"evidence\": \"There is no LIMIT 3; the result has 4 rows.\"}], \"explanation\": \"Ranking is right but the result is not restricted to three books.\", \"revised_sql\": \"SELECT b.title, COUNT(*) AS loans FROM loans l JOIN books b ON l.book_id = b.book_id GROUP BY b.title ORDER BY loans DESC LIMIT 3;\", \"confidence\": 0.95}"
+        },
+        {
+          "role": "user",
+          "content": "Schema:\n-- Business definitions (shown to the LLM with the schema):\n-- * revenue = gross item revenue, SUM(order_items.quantity * order_items.unit_price), before discounts.\n-- * order_discounts lists discounts applied to an order; an order can have several.\n-- * a share or rate is a fraction between 0 and 1; a percentage is between 0 and 100.\n-- * money columns are in dollars unless the column name says otherwise (shipping_cost_cents is in cents).\n-- * an order can be split into several shipments; delivered_date is NULL while a shipment is in transit.\n-- * customer_profiles columns are NULL when the value was never recorded.\n\nCREATE TABLE customers (\n    customer_id VARCHAR PRIMARY KEY,\n    customer_name VARCHAR NOT NULL,\n    segment VARCHAR NOT NULL,\n    region VARCHAR NOT NULL\n);\n\nCREATE TABLE products (\n    product_id VARCHAR PRIMARY KEY,\n    product_name VARCHAR NOT NULL,\n    category VARCHAR NOT NULL\n);\n\nCREATE TABLE orders (\n    order_id VARCHAR PRIMARY KEY,\n    customer_id VARCHAR NOT NULL,\n    order_date DATE NOT NULL,\n    status VARCHAR NOT NULL,\n    sales_channel VARCHAR NOT NULL,\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id)\n);\n\nCREATE TABLE order_discounts (\n    discount_id VARCHAR PRIMARY KEY,\n    order_id VARCHAR NOT NULL,\n    discount_code VARCHAR NOT NULL,\n    discount_amount DECIMAL(10, 2) NOT NULL,\n    FOREIGN KEY (order_id) REFERENCES orders(order_id)\n);\n\nCREATE TABLE order_items (\n    order_id VARCHAR NOT NULL,\n    customer_id VARCHAR NOT NULL,\n    product_id VARCHAR NOT NULL,\n    quantity INTEGER NOT NULL,\n    unit_price DECIMAL(10, 2) NOT NULL,\n    PRIMARY KEY (order_id, product_id),\n    FOREIGN KEY (order_id) REFERENCES orders(order_id),\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id),\n    FOREIGN KEY (product_id) REFERENCES products(product_id)\n);\n\nCREATE TABLE shipments (\n    shipment_id VARCHAR PRIMARY KEY,\n    order_id VARCHAR NOT NULL,\n    carrier VARCHAR NOT NULL,\n    shipped_date DATE NOT NULL,\n    delivered_date DATE,\n    shipping_cost_cents INTEGER NOT NULL,\n    FOREIGN KEY (order_id) REFERENCES orders(order_id)\n);\n\nCREATE TABLE customer_profiles (\n    customer_id VARCHAR PRIMARY KEY,\n    signup_channel VARCHAR,\n    age INTEGER,\n    newsletter BOOLEAN NOT NULL,\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id)\n);\n\nQuestion: What percentage of completed orders belongs to each customer segment?\n\nYour plan:\n1. Step 1: Identify required tables and relationships. The core tables are `orders` (contains order status, customer_id) and `customers` (contains segment). The `shipments` table is referenced to determine order completion per the rule that `delivered_date IS NOT NULL` means a shipment has been delivered; an order may be considered completed if at least one associated shipment has a non-NULL delivered_date, or if `orders.status` indicates completion.\n2. Step 2: Define the population of completed orders. Apply a filter based on the shipment/completion rule (e.g., `orders.status = 'delivered'` OR a join to `shipments` where `delivered_date IS NOT NULL`). This isolates exactly the orders counted as 'completed' in the business context.\n3. Step 3: Join completed orders with customer data. Join the filtered order set to `customers` on `customer_id` to attach each order's `segment` value, enabling grouping by customer segment.\n4. Step 4: Aggregate by segment. Group the resulting rows by `segment` and count the number of completed orders per segment. This gives the numerator for each segment's percentage.\n5. Step 5: Calculate segment percentages. For each segment, divide the segment order count by the total number of completed orders across all segments, then multiply by 100 (or express as a rate fraction between 0 and 1 per the definitions) to obtain the percentage share of completed orders belonging to that segment.\n6. Step 6: Pre-validation data checks. Before trusting the final results, verify: (a) no duplicate order counting (ensure each order is counted once even if it has multiple delivered shipments), (b) all segment values are present and non-NULL (schema enforces NOT NULL, but confirm no data drift), (c) distribution of `orders.status` values to confirm the completion filter is capturing the intended population, (d) absence of extreme outliers or missing dates/quantities that could indicate data quality issues.\n\nYour tool calls:\n1. inspect_table({\"table_name\": \"orders\"}) -> {\"table\": \"orders\", \"row_count\": 6, \"columns\": {\"order_id\": {\"distinct\": 6, \"nulls\": 0}, \"customer_id\": {\"distinct\": 4, \"nulls\": 0}, \"order_date\": {\"distinct\": 6, \"nulls\": 0}, \"status\": {\"distinct\": 2, \"nulls\": 0}, \"sales_channel\": {\"distinct\": 3, \"nulls\": 0}}, \"sample_rows\": [{\"order_id\": \"O1001\", \"customer_id\": \"C001\", \"order_date\": \"2026-01-05\", \"status\": \"completed\", \"sales_channel\": \"online\"}, {\"order_id\": \"O1002\", \"customer_id\": \"C001\", \"order_date\": \"2026-01-10\", \"status\": \"completed\", \"sales_channel\": \"online\"}, {\"order_id\": \"O1003\", \"customer_id\": \"C002\", \"order_date\": \"2026-01-11\", \"...(truncated)\n2. inspect_table({\"table_name\": \"customers\"}) -> {\"table\": \"customers\", \"row_count\": 4, \"columns\": {\"customer_id\": {\"distinct\": 4, \"nulls\": 0}, \"customer_name\": {\"distinct\": 4, \"nulls\": 0}, \"segment\": {\"distinct\": 2, \"nulls\": 0}, \"region\": {\"distinct\": 2, \"nulls\": 0}}, \"sample_rows\": [{\"customer_id\": \"C001\", \"customer_name\": \"Alice\", \"segment\": \"Premium\", \"region\": \"West\"}, {\"customer_id\": \"C002\", \"customer_name\": \"Bob\", \"segment\": \"Standard\", \"region\": \"West\"}, {\"customer_id\": \"C003\", \"customer_name\": \"Carol\", \"segment\": \"Premium\", \"region\": \"East\"}, {\"customer_id\": \"C004\", \"customer_name\": \"David\", \"segment\": \"Standard\", \"region\": \"East\"}]...(truncated)\n3. inspect_table({\"table_name\": \"shipments\"}) -> {\"table\": \"shipments\", \"row_count\": 6, \"columns\": {\"shipment_id\": {\"distinct\": 6, \"nulls\": 0}, \"order_id\": {\"distinct\": 5, \"nulls\": 0}, \"carrier\": {\"distinct\": 2, \"nulls\": 0}, \"shipped_date\": {\"distinct\": 6, \"nulls\": 0}, \"delivered_date\": {\"distinct\": 4, \"nulls\": 2}, \"shipping_cost_cents\": {\"distinct\": 6, \"nulls\": 0}}, \"sample_rows\": [{\"shipment_id\": \"S01\", \"order_id\": \"O1001\", \"carrier\": \"FastShip\", \"shipped_date\": \"2026-01-06\", \"delivered_date\": \"2026-01-09\", \"shipping_cost_cents\": 800}, {\"shipment_id\": \"S02\", \"order_id\": \"O1002\", \"carrier\": \"FastShip\", \"shipped_date\": \"2026-01-11\", \"deliver...(truncated)\n4. run_sql({\"query\": \"SELECT * FROM orders\"}) -> {\"columns\": [\"order_id\", \"customer_id\", \"order_date\", \"status\", \"sales_channel\"], \"rows\": [{\"order_id\": \"O1001\", \"customer_id\": \"C001\", \"order_date\": \"2026-01-05\", \"status\": \"completed\", \"sales_channel\": \"online\"}, {\"order_id\": \"O1002\", \"customer_id\": \"C001\", \"order_date\": \"2026-01-10\", \"status\": \"completed\", \"sales_channel\": \"online\"}, {\"order_id\": \"O1003\", \"customer_id\": \"C002\", \"order_date\": \"2026-01-11\", \"status\": \"completed\", \"sales_channel\": \"retail\"}, {\"order_id\": \"O1004\", \"customer_id\": \"C003\", \"order_date\": \"2026-01-15\", \"status\": \"cancelled\", \"sales_channel\": \"online\"}, {\"order_id\": ...(truncated)\n5. run_sql({\"query\": \"SELECT c.segment, COUNT(DISTINCT o.order_id) AS completed_order_count\\nFROM orders o\\nJOIN customers c ON o.customer_id = c.customer_id\\nWHERE o.status = 'completed'\\nGROUP BY c.segment\"}) -> {\"columns\": [\"segment\", \"completed_order_count\"], \"rows\": [{\"segment\": \"Standard\", \"completed_order_count\": 2}, {\"segment\": \"Premium\", \"completed_order_count\": 3}], \"row_count\": 2, \"truncated\": false}\n\nYour reasoning: The query counts completed orders (orders.status = 'completed') grouped by customer segment. There are 5 completed orders total: 3 from Premium segment customers (C001, C003) and 2 from Standard segment customers (C002, C004). Percentages are calculated as segment count divided by total completed orders (5), multiplied by 100.\n\nYour final SQL:\nSELECT c.segment, COUNT(DISTINCT o.order_id) AS completed_order_count\nFROM orders o\nJOIN customers c ON o.customer_id = c.customer_id\nWHERE o.status = 'completed'\nGROUP BY c.segment\n\nResult:\n[{\"segment\": \"Premium\", \"completed_order_count\": 3}, {\"segment\": \"Standard\", \"completed_order_count\": 2}]\n\nReview your own analysis above as a strict reviewer."
+        }
+      ],
+      "response": {
+        "role": "assistant",
+        "content": "{\"verdict\": \"incorrect\", \"issues\": [{\"description\": \"The query returns counts of completed orders per segment but does not compute the percentage of completed orders that each segment represents, which is what the question asks for.\", \"evidence\": \"The SELECT clause only includes segment and completed_order_count; there is no calculation of (segment count / total completed orders) * 100.\"}], \"explanation\": \"The query correctly identifies completed orders and groups by segment, but it stops short of producing the required percentages. The final output therefore does not answer the question.\", \"revised_sql\": \"SELECT c.segment,\\n       COUNT(DISTINCT o.order_id) * 100.0 / total_completed.total AS percentage\\nFROM orders o\\nJOIN customers c ON o.customer_id = c.customer_id\\nWHERE o.status = 'completed'\\nCROSS JOIN (SELECT COUNT(*) AS total FROM orders WHERE status = 'completed') AS total_completed\\nGROUP BY c.segment, total_completed.total;\", \"confidence\": 0.95}"
+      },
+      "prompt_tokens": 3164,
+      "completion_tokens": 720,
+      "cost_usd": 0.0,
+      "latency_ms": 5548.9,
+      "temperature": 0.0,
+      "error": null
+    }
+  ],
+  "totals": {
+    "llm_calls": 1,
+    "prompt_tokens": 3164,
+    "completion_tokens": 720,
+    "cost_usd": 0.0,
+    "llm_latency_ms": 5548.9
+  }
+}

@@ -20,7 +20,8 @@ To judge externally generated SQL (e.g. from the LLM pipeline) instead of the
 hand-written buggy_sql, pass --candidates FILE, where FILE is JSON:
     {"case_id": "SELECT ...", ...}
 Only the listed cases are evaluated. Each candidate's label is derived by executing it
-and comparing its result with expected_correct_result (column names ignored): a
+and comparing its result with expected_correct_result (column names ignored, and
+restricted to the case's answer_columns when it lists them): a
 mismatch means the verifier should flag it. The ground truth is used only for this
 grading step; the verifier itself never sees it.
 
@@ -37,7 +38,8 @@ import sys
 import time
 from pathlib import Path
 
-from db import BENCHMARK_DIR, connect, load_cases, results_equal, results_match_values, run_query
+from db import (BENCHMARK_DIR, candidate_answers_question, check_read_only, connect, load_cases,
+                results_equal, run_query)
 from verifier import EXECUTION, STATIC, verify
 
 METHODS = {
@@ -74,6 +76,22 @@ def load_candidates(path: Path, cases: list[dict]) -> dict[str, str]:
     return {case_id: sql for case_id, sql in raw.items() if case_id in known}
 
 
+def default_out_dir(candidates: Path | None, predictions: Path | None) -> Path:
+    """results/ for the hand-written run alone; otherwise one folder per input file.
+
+    The input's parent folder is part of the name because every model's export uses the same
+    file names (llm_pipeline/outputs/<model>/candidates_tool_using.json), so the file name
+    alone would let one model's results overwrite another's. --predictions alone gets its
+    own folder too, so it never overwrites the committed hand-written results.
+    """
+    root = BENCHMARK_DIR / "results"
+    source = candidates or predictions
+    if source is None:
+        return root
+    source = source.resolve()
+    return root / source.parent.name / source.stem
+
+
 def score(rows: list[dict], method: str) -> dict:
     tp = sum(r["expected_detection"] and r["flagged"] for r in rows)
     fn = sum(r["expected_detection"] and not r["flagged"] for r in rows)
@@ -89,6 +107,17 @@ def score(rows: list[dict], method: str) -> dict:
     def ratio(a, b):
         return round(a / b, 4) if b else None
 
+    by_split = {}
+    for split in sorted({r["split"] for r in rows}):
+        part = [r for r in rows if r["split"] == split]
+        pos = [r for r in part if r["expected_detection"]]
+        neg = [r for r in part if not r["expected_detection"]]
+        by_split[split] = {"n_cases": len(part),
+                           "detection_rate": ratio(sum(r["flagged"] for r in pos), len(pos)),
+                           "false_positive_rate": ratio(sum(r["flagged"] for r in neg), len(neg)),
+                           "tp_fn_fp_tn": [sum(r["flagged"] for r in pos), sum(not r["flagged"] for r in pos),
+                                           sum(r["flagged"] for r in neg), sum(not r["flagged"] for r in neg)]}
+
     return {
         "method": method,
         "n_cases": len(rows),
@@ -101,46 +130,114 @@ def score(rows: list[dict], method: str) -> dict:
         # answers the method lets through.
         "accepted_answer_accuracy": ratio(sum(r["candidate_correct"] for r in accepted), len(accepted)),
         "detection_by_error_type": {k: ratio(sum(v), len(v)) for k, v in sorted(by_type.items())},
+        "by_split": by_split,
         "mean_latency_ms": round(sum(latencies) / len(latencies), 2) if latencies else None,
     }
 
 
-def write_chart(metrics: list[dict], path: Path) -> None:
+REFERENCE_METHODS = {"execution_success", "ground_truth_oracle"}
+
+
+def _chart_rows(metrics: list[dict], baseline: dict | None, labels: tuple[str, str]):
+    """(label, is_reference, {series: (rate, hits, total)} for detection and FPR) per row.
+
+    With a held-out split (v3) present, each method gets an in-sample bar (v1 + v2) and a
+    held-out bar; otherwise one bar over all cases. `baseline` adds the v3 first-run row.
+    """
+    held_out = any("v3" in m["by_split"] for m in metrics) and any(
+        s != "v3" for m in metrics for s in m["by_split"])
+    series = list(labels) if held_out else ["All cases"]
+
+    def counts(parts):
+        tp = sum(p["tp_fn_fp_tn"][0] for p in parts); fn = sum(p["tp_fn_fp_tn"][1] for p in parts)
+        fp = sum(p["tp_fn_fp_tn"][2] for p in parts); tn = sum(p["tp_fn_fp_tn"][3] for p in parts)
+        return (tp, tp + fn), (fp, fp + tn)
+
+    rows = []
+    for m in metrics:
+        det, fpr = {}, {}
+        if held_out:
+            groups = {series[0]: [v for k, v in m["by_split"].items() if k != "v3"],
+                      series[1]: [m["by_split"]["v3"]] if "v3" in m["by_split"] else []}
+        else:
+            groups = {series[0]: list(m["by_split"].values())}
+        for name, parts in groups.items():
+            if parts:
+                det[name], fpr[name] = counts(parts)
+        rows.append((m["method"], m["method"] in REFERENCE_METHODS, det, fpr))
+        if baseline and m["method"] == "full_verifier" and held_out and "full_verifier" in baseline:
+            det_b, fpr_b = counts([baseline["full_verifier"]])
+            rows.append(("full_verifier, v3 first run", False, {series[1]: det_b}, {series[1]: fpr_b}))
+    return series, rows
+
+
+def write_chart(metrics: list[dict], path: Path, title: str, baseline: dict | None = None,
+                labels: tuple[str, str] = ("v1 + v2 (checks built on these)", "v3 (held out)")) -> None:
+    """Two panels sharing the method rows: bugs caught, and correct queries wrongly flagged.
+
+    Every bar is labelled with its count (e.g. 0/10), and a zero is drawn as a short tick in
+    the series colour, so a 0% rate is visibly a measured zero, not a missing bar.
+    """
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
-    blue, orange = "#2a78d6", "#eb6834"  # categorical slots 1-2 (validated default palette)
+    colors = ["#2a78d6", "#eb6834"]  # categorical slots 1-2 (validated default palette)
     ink, muted, grid, surface = "#1f1f1e", "#6b6a64", "#e4e3de", "#fcfcfb"
-    names = [m["method"] for m in metrics]
-    det = [(m["detection_rate"] or 0) * 100 for m in metrics]
-    fpr = [(m["false_positive_rate"] or 0) * 100 for m in metrics]
-
-    fig, ax = plt.subplots(figsize=(8, 0.75 * len(names) + 1.6), facecolor=surface)
-    ax.set_facecolor(surface)
-    height = 0.36
-    ys = list(range(len(names)))[::-1]
-    for offset, values, color, label in ((-height / 2, det, blue, "Error-detection rate"),
-                                         (height / 2, fpr, orange, "False-positive rate")):
-        bars = ax.barh([y - offset for y in ys], values, height=height - 0.04, color=color, label=label)
-        for bar, value in zip(bars, values):
-            ax.text(bar.get_width() + 1.2, bar.get_y() + bar.get_height() / 2, f"{value:.0f}%",
-                    va="center", fontsize=9, color=ink)
-    ax.set_yticks(ys, names, color=ink, fontsize=10)
-    ax.set_xlim(0, 110)
-    ax.set_xticks([0, 25, 50, 75, 100], ["0%", "25%", "50%", "75%", "100%"], color=muted, fontsize=9)
-    ax.grid(axis="x", color=grid, linewidth=0.8)
-    ax.set_axisbelow(True)
-    for side in ("top", "right", "left"):
-        ax.spines[side].set_visible(False)
-    ax.spines["bottom"].set_color(grid)
-    ax.tick_params(length=0)
-    n_pos = metrics[0]["tp"] + metrics[0]["fn"]
-    n_neg = metrics[0]["fp"] + metrics[0]["tn"]
-    ax.set_title(f"Detection vs. false positives by method ({n_pos} buggy, {n_neg} correct cases)",
-                 loc="left", color=ink, fontsize=11)
-    ax.legend(loc="lower right", frameon=False, fontsize=9, labelcolor=ink)
-    fig.tight_layout()
+    # Methods scored on fewer cases than the rest (e.g. a trial run on one case) are not
+    # comparable, so they are left out and named in the title.
+    full = max(m["n_cases"] for m in metrics)
+    partial = [m["method"] for m in metrics if m["n_cases"] < full]
+    if partial:
+        title += "\nNot shown, run on fewer cases: " + ", ".join(partial)
+    series, rows = _chart_rows([m for m in metrics if m["n_cases"] == full], baseline, labels)
+    n = len(series)
+    height = 0.8 / n
+    fig, axes = plt.subplots(1, 2, figsize=(11, 0.62 * len(rows) * max(n, 1.4) + 1.9), sharey=True,
+                             facecolor=surface)
+    ys = list(range(len(rows)))[::-1]
+    panels = (("Bugs caught (detection rate)", 2), ("Correct queries wrongly flagged (false-positive rate)", 3))
+    for ax, (panel_title, index) in zip(axes, panels):
+        ax.set_facecolor(surface)
+        for y, row in zip(ys, rows):
+            present = [name for name in series if row[index].get(name) is not None]
+            for slot, name in enumerate(present):
+                k = series.index(name)
+                hits, total = row[index][name]
+                yy = y - (slot - (len(present) - 1) / 2) * height
+                if not total:
+                    ax.text(1.5, yy, "n/a (0/0)", va="center", fontsize=8.5, color=muted)
+                    continue
+                rate = 100 * hits / total
+                if rate > 0:
+                    ax.barh(yy, rate, height=height - 0.05, color=colors[k])
+                else:
+                    ax.plot([0, 0], [yy - (height - 0.05) / 2, yy + (height - 0.05) / 2], color=colors[k],
+                            linewidth=3, solid_capstyle="butt")
+                ax.text(rate + 1.5, yy, f"{rate:.0f}% ({hits}/{total})", va="center", fontsize=8.5, color=ink)
+        ax.set_xlim(0, 125)
+        ax.set_xticks([0, 25, 50, 75, 100], ["0%", "25%", "50%", "75%", "100%"], color=muted, fontsize=9)
+        ax.grid(axis="x", color=grid, linewidth=0.8)
+        ax.set_axisbelow(True)
+        for side in ("top", "right", "left"):
+            ax.spines[side].set_visible(False)
+        ax.spines["bottom"].set_color(grid)
+        ax.tick_params(length=0)
+        ax.set_title(panel_title, loc="left", color=ink, fontsize=10)
+    labels = [f"{label}\n(reference)" if ref else label for label, ref, _, _ in rows]
+    axes[0].set_yticks(ys, labels, fontsize=9.5)
+    for tick, (_, ref, _, _) in zip(axes[0].get_yticklabels(), rows):
+        tick.set_color(muted if ref else ink)
+    if n > 1:
+        handles = [plt.Rectangle((0, 0), 1, 1, color=c) for c in colors[:n]]
+        fig.legend(handles, series, loc="lower left", ncol=n, frameon=False, fontsize=9, labelcolor=ink,
+                   bbox_to_anchor=(0.01, 0.0))
+    import textwrap
+    title = "\n".join(textwrap.fill(line, 125) for line in title.split("\n"))
+    fig.suptitle(title, x=0.01, y=0.995, ha="left", va="top", color=ink, fontsize=11)
+    fig.tight_layout(rect=(0, 0.035 if n > 1 else 0, 1, 1))
+    # Leave just the figure title (about 0.22 in per line) plus the panel titles above the axes.
+    fig.subplots_adjust(top=1 - (0.45 + 0.22 * (title.count("\n") + 1)) / fig.get_figheight())
     fig.savefig(path, dpi=150, facecolor=surface)
     plt.close(fig)
 
@@ -152,14 +249,12 @@ def main() -> int:
                         help='JSON {"case_id": "SQL"} of external (e.g. LLM-generated) queries to judge '
                              "instead of the hand-written buggy_sql")
     parser.add_argument("--out", type=Path,
-                        help="output folder (default: results/, or results/<candidates file name>/ "
-                             "with --candidates)")
+                        help="output folder (default: results/ for the hand-written benchmark alone, "
+                             "otherwise results/<input folder>/<input file name>/)")
     parser.add_argument("--no-chart", action="store_true")
     args = parser.parse_args()
     if args.out is None:
-        args.out = BENCHMARK_DIR / "results"
-        if args.candidates:
-            args.out = args.out / args.candidates.stem
+        args.out = default_out_dir(args.candidates, args.predictions)
 
     cases = load_cases()
     connection = connect()
@@ -172,6 +267,13 @@ def main() -> int:
 
     external = json.loads(args.predictions.read_text(encoding="utf-8")) if args.predictions else {}
     candidates = load_candidates(args.candidates, cases) if args.candidates else None
+    if external and candidates is None:
+        # Verdicts produced elsewhere may cover only some cases (e.g. an older run on the
+        # original 22). Score every method on those cases so the rows are comparable.
+        covered = set().union(*(set(v) for v in external.values()))
+        if covered and len(covered) < len(cases):
+            cases = [c for c in cases if c["case_id"] in covered]
+            print(f"Predictions cover {len(cases)} cases; scoring all methods on those.")
     if candidates is not None:
         print(f"Judging {len(candidates)} external candidate queries from {args.candidates}.")
 
@@ -192,17 +294,21 @@ def main() -> int:
             # executing it and comparing with the trusted result. Column names are ignored,
             # since a generated query may name its output columns differently.
             candidate, source = candidates[case["case_id"]], args.candidates.name
-            try:
-                candidate_correct = results_match_values(run_query(connection, candidate),
-                                                         case["expected_correct_result"])
-            except Exception:  # noqa: BLE001
+            if check_read_only(candidate):
+                # Not executed: a generated DELETE/CREATE would change the data for later cases.
                 candidate_correct = False
+            else:
+                try:
+                    candidate_correct = candidate_answers_question(run_query(connection, candidate), case)
+                except Exception:  # noqa: BLE001
+                    candidate_correct = False
             label = not candidate_correct
             error_type = "candidate_wrong" if label else "candidate_correct"
         else:
             continue
 
-        base = {"case_id": case["case_id"], "candidate_source": source, "error_type": error_type,
+        base = {"case_id": case["case_id"], "split": case.get("split", "v1"),
+                "candidate_source": source, "error_type": error_type,
                 "expected_detection": label, "candidate_correct": candidate_correct}
         verdict_log[case["case_id"]] = {"question": case["question"], "candidate_source": source,
                                         "candidate_sql": candidate, "methods": {}}
@@ -255,10 +361,10 @@ def main() -> int:
         return "n/a" if v is None else f"{v * 100:.0f}%"
 
     error_types = sorted({k for m in metrics for k in m["detection_by_error_type"]})
-    lines = ["| Method | Detection rate | False-positive rate | Precision | Accuracy | Accepted-answer accuracy | TP/FN/FP/TN |",
-             "|---|---:|---:|---:|---:|---:|---|"]
+    lines = ["| Method | Cases | Detection rate | False-positive rate | Precision | Accuracy | Accepted-answer accuracy | TP/FN/FP/TN |",
+             "|---|---:|---:|---:|---:|---:|---:|---|"]
     for m in metrics:
-        lines.append(f"| {m['method']} | {pct(m['detection_rate'])} | {pct(m['false_positive_rate'])} | "
+        lines.append(f"| {m['method']} | {m['n_cases']} | {pct(m['detection_rate'])} | {pct(m['false_positive_rate'])} | "
                      f"{pct(m['precision'])} | {pct(m['accuracy'])} | {pct(m['accepted_answer_accuracy'])} | "
                      f"{m['tp']}/{m['fn']}/{m['fp']}/{m['tn']} |")
     lines += ["", "Detection rate by error type:", "",
@@ -266,13 +372,45 @@ def main() -> int:
               "|---|" + "---:|" * len(error_types)]
     for m in metrics:
         lines.append(f"| {m['method']} | " + " | ".join(pct(m["detection_by_error_type"].get(t)) for t in error_types) + " |")
+    splits = sorted({k for m in metrics for k in m["by_split"]})
+    if len(splits) > 1:
+        lines += ["", "By split (v1 = original cases the verifier was developed on; v2 = cases added later, with checks written after seeing them; v3 = held-out cases written by a teammate without seeing the newer checks):", "",
+                  "| Method | " + " | ".join(f"{s} detection | {s} FPR | {s} TP/FN/FP/TN" for s in splits) + " |",
+                  "|---|" + "---:|---:|---|" * len(splits)]
+        for m in metrics:
+            cells = []
+            for split in splits:
+                part = m["by_split"].get(split)
+                cells += ([pct(part["detection_rate"]), pct(part["false_positive_rate"]),
+                           "/".join(map(str, part["tp_fn_fp_tn"]))] if part else ["n/a"] * 3)
+            lines.append(f"| {m['method']} | " + " | ".join(cells) + " |")
     table = "\n".join(lines)
     (args.out / "metrics.md").write_text(table + "\n", encoding="utf-8")
     print(table)
 
     if not args.no_chart:
         try:
-            write_chart(metrics, args.out / "detection_vs_fpr.png")
+            if args.candidates is None and args.predictions is None:
+                baseline_path = BENCHMARK_DIR / "results" / "baseline_v3_first_run.json"
+                baseline = json.loads(baseline_path.read_text(encoding="utf-8"))["v3"] if baseline_path.exists() else None
+                title = ("Deterministic verifier on the hand-written cases. Zero false positives on v1-v3 are after "
+                         "fixes made on these cases;\n"
+                         "the 'first run' row is the held-out v3 split before any fix.")
+            else:
+                baseline = None
+                source = args.candidates or args.predictions
+                if args.candidates is not None:
+                    title = (f"{source.parent.name}: methods judging its {source.stem.removeprefix('candidates_')} "
+                             "SQL (a bug = a wrong answer)")
+                    if "verify_repair" in source.stem:
+                        title += ("\nThese are final queries the verifier already passed during repair, "
+                                  "so its detection here is near 0 by construction.")
+                    labels = ("v1 + v2 questions", "v3 questions (held out)")
+                else:
+                    title = f"{source.parent.name}: critics on the hand-written candidate queries"
+                    labels = ("v1 + v2 (verifier checks built on these)", "v3 (held out)")
+            write_chart(metrics, args.out / "detection_vs_fpr.png", title, baseline,
+                        *(() if args.candidates is None and args.predictions is None else (labels,)))
         except ImportError:
             print("matplotlib not installed; skipping chart (pip install matplotlib).", file=sys.stderr)
     print(f"\nWrote results to {args.out}")

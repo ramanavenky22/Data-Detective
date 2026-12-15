@@ -1,0 +1,513 @@
+{
+  "case_id": "case_130_category_share_cte",
+  "mode": "critique_given_tools",
+  "model": "nim-step-5",
+  "model_id": "stepfun-ai/step-5-preview",
+  "question": "What percentage of each category's revenue came from completed orders?",
+  "reviewed_sql": "WITH category_revenue AS (SELECT p.category, SUM(oi.quantity * oi.unit_price) AS total_revenue, SUM(CASE WHEN o.status = 'completed' THEN oi.quantity * oi.unit_price ELSE 0 END) AS completed_revenue FROM orders o JOIN order_items oi USING (order_id) JOIN products p USING (product_id) GROUP BY p.category) SELECT category, ROUND(100.0 * completed_revenue / total_revenue, 2) AS completed_pct FROM category_revenue ORDER BY category;",
+  "output": {
+    "flagged": false,
+    "verdict": "correct",
+    "issues": [],
+    "explanation": "The query joins orders to order_items and products, groups by category, and computes completed revenue over total revenue as a percentage. Status values are only 'completed' and 'cancelled', so the CASE filter matches the intended population. The join does not duplicate rows (order_items PK is order_id+product_id, and each order has items). Revenue is gross item revenue as defined, and the percentage is scaled by 100.0 as required. Verified numbers: Accessories 100/150 = 66.67%, Hardware 150/150 = 100.0%.",
+    "revised_sql": null,
+    "confidence": 0.95,
+    "reviewed_execution": {
+      "columns": [
+        "category",
+        "completed_pct"
+      ],
+      "rows": [
+        {
+          "category": "Accessories",
+          "completed_pct": 66.67
+        },
+        {
+          "category": "Hardware",
+          "completed_pct": 100.0
+        }
+      ],
+      "row_count": 2,
+      "truncated": false
+    },
+    "trace": [
+      {
+        "role": "critic",
+        "tool": "run_sql",
+        "arguments": {
+          "query": "SELECT DISTINCT status FROM orders ORDER BY status;"
+        },
+        "result": {
+          "columns": [
+            "status"
+          ],
+          "rows": [
+            {
+              "status": "cancelled"
+            },
+            {
+              "status": "completed"
+            }
+          ],
+          "row_count": 2,
+          "truncated": false
+        },
+        "latency_ms": 3.4
+      },
+      {
+        "role": "critic",
+        "tool": "run_sql",
+        "arguments": {
+          "query": "SELECT p.category,\n       SUM(oi.quantity * oi.unit_price) AS total_revenue,\n       SUM(CASE WHEN o.status = 'completed' THEN oi.quantity * oi.unit_price ELSE 0 END) AS completed_revenue,\n       ROUND(100.0 * SUM(CASE WHEN o.status = 'completed' THEN oi.quantity * oi.unit_price ELSE 0 END) / SUM(oi.quantity * oi.unit_price), 2) AS completed_pct\nFROM orders o\nJOIN order_items oi USING (order_id)\nJOIN products p USING (product_id)\nGROUP BY p.category\nORDER BY p.category;"
+        },
+        "result": {
+          "columns": [
+            "category",
+            "total_revenue",
+            "completed_revenue",
+            "completed_pct"
+          ],
+          "rows": [
+            {
+              "category": "Accessories",
+              "total_revenue": 150.0,
+              "completed_revenue": 100.0,
+              "completed_pct": 66.67
+            },
+            {
+              "category": "Hardware",
+              "total_revenue": 150.0,
+              "completed_revenue": 150.0,
+              "completed_pct": 100.0
+            }
+          ],
+          "row_count": 2,
+          "truncated": false
+        },
+        "latency_ms": 9.2
+      },
+      {
+        "role": "critic",
+        "tool": "run_sql",
+        "arguments": {
+          "query": "SELECT COUNT(*) AS n_orders, COUNT(DISTINCT order_id) AS distinct_orders FROM order_items;"
+        },
+        "result": {
+          "columns": [
+            "n_orders",
+            "distinct_orders"
+          ],
+          "rows": [
+            {
+              "n_orders": 7,
+              "distinct_orders": 6
+            }
+          ],
+          "row_count": 1,
+          "truncated": false
+        },
+        "latency_ms": 2.1
+      },
+      {
+        "role": "critic",
+        "tool": "run_sql",
+        "arguments": {
+          "query": "SELECT o.order_id, o.status, oi.product_id, oi.quantity, oi.unit_price, oi.quantity*oi.unit_price AS rev, p.category\nFROM orders o JOIN order_items oi USING (order_id) JOIN products p USING (product_id)\nORDER BY p.category, o.order_id;"
+        },
+        "result": {
+          "columns": [
+            "order_id",
+            "status",
+            "product_id",
+            "quantity",
+            "unit_price",
+            "rev",
+            "category"
+          ],
+          "rows": [
+            {
+              "order_id": "O1004",
+              "status": "cancelled",
+              "product_id": "P003",
+              "quantity": 1,
+              "unit_price": 50.0,
+              "rev": 50.0,
+              "category": "Accessories"
+            },
+            {
+              "order_id": "O1005",
+              "status": "completed",
+              "product_id": "P003",
+              "quantity": 2,
+              "unit_price": 50.0,
+              "rev": 100.0,
+              "category": "Accessories"
+            },
+            {
+              "order_id": "O1001",
+              "status": "completed",
+              "product_id": "P001",
+              "quantity": 2,
+              "unit_price": 10.0,
+              "rev": 20.0,
+              "category": "Hardware"
+            },
+            {
+              "order_id": "O1001",
+              "status": "completed",
+              "product_id": "P002",
+              "quantity": 1,
+              "unit_price": 20.0,
+              "rev": 20.0,
+              "category": "Hardware"
+            },
+            {
+              "order_id": "O1002",
+              "status": "completed",
+              "product_id": "P001",
+              "quantity": 1,
+              "unit_price": 10.0,
+              "rev": 10.0,
+              "category": "Hardware"
+            },
+            {
+              "order_id": "O1003",
+              "status": "completed",
+              "product_id": "P002",
+              "quantity": 3,
+              "unit_price": 20.0,
+              "rev": 60.0,
+              "category": "Hardware"
+            },
+            {
+              "order_id": "O1006",
+              "status": "completed",
+              "product_id": "P001",
+              "quantity": 4,
+              "unit_price": 10.0,
+              "rev": 40.0,
+              "category": "Hardware"
+            }
+          ],
+          "row_count": 7,
+          "truncated": false
+        },
+        "latency_ms": 5.1
+      },
+      {
+        "role": "critic",
+        "tool": "run_sql",
+        "arguments": {
+          "query": "SELECT COUNT(*) AS orders_without_items FROM orders o WHERE NOT EXISTS (SELECT 1 FROM order_items oi WHERE oi.order_id = o.order_id);"
+        },
+        "result": {
+          "columns": [
+            "orders_without_items"
+          ],
+          "rows": [
+            {
+              "orders_without_items": 0
+            }
+          ],
+          "row_count": 1,
+          "truncated": false
+        },
+        "latency_ms": 2.7
+      }
+    ]
+  },
+  "error": null,
+  "wall_time_ms": 62857.1,
+  "llm_calls": [
+    {
+      "stage": "critic",
+      "messages": [
+        {
+          "role": "system",
+          "content": "You are a careful data analyst. You answer questions about a DuckDB database by writing SQL. You are reviewing a SQL analysis written to answer a question.\n\nDecide whether the query computes exactly what the question asks. A query can run without errors\nand return plausible numbers while still being wrong, so judge its meaning, not just whether it\nruns. Equally, do not invent problems: if the query is correct, say so. Different but equivalent\nformulations (CTEs, subqueries, USING joins, positional GROUP BY, etc.) are correct.\nReview every part of the query against the question:\n- tables and join conditions: are the join keys right, and can any join duplicate rows that are then aggregated?\n- filters: does the set of rows match the population the question describes, including literal values and date boundaries?\n- grouping: is the result at the level the question asks for?\n- aggregation: is the right quantity computed, with the right numerator, denominator and unit of averaging?\n- NULLs and empty results: could they distort the answer?\n\nYou have tools to inspect the schema and data and to run read-only queries. Use them to test your doubts before deciding, then call submit_verdict."
+        },
+        {
+          "role": "user",
+          "content": "Schema:\nCREATE TABLE members (member_id VARCHAR PRIMARY KEY, name VARCHAR, tier VARCHAR);\nCREATE TABLE books (book_id VARCHAR PRIMARY KEY, title VARCHAR, genre VARCHAR);\nCREATE TABLE loans (loan_id VARCHAR PRIMARY KEY, member_id VARCHAR REFERENCES members(member_id),\n                    book_id VARCHAR REFERENCES books(book_id), loan_date DATE, returned BOOLEAN);\n\nQuestion: How many loans has each member tier made?\n\nSQL:\nSELECT m.tier, COUNT(*) AS loans FROM members m JOIN loans l USING (member_id) GROUP BY 1;\n\nResult:\n[{\"tier\": \"gold\", \"loans\": 14}, {\"tier\": \"standard\", \"loans\": 31}]"
+        },
+        {
+          "role": "assistant",
+          "content": "{\"verdict\": \"correct\", \"issues\": [], \"explanation\": \"Each loan joins to exactly one member, so counting joined rows per tier counts loans per tier.\", \"revised_sql\": null, \"confidence\": 0.9}"
+        },
+        {
+          "role": "user",
+          "content": "Schema:\nCREATE TABLE members (member_id VARCHAR PRIMARY KEY, name VARCHAR, tier VARCHAR);\nCREATE TABLE books (book_id VARCHAR PRIMARY KEY, title VARCHAR, genre VARCHAR);\nCREATE TABLE loans (loan_id VARCHAR PRIMARY KEY, member_id VARCHAR REFERENCES members(member_id),\n                    book_id VARCHAR REFERENCES books(book_id), loan_date DATE, returned BOOLEAN);\n\nQuestion: What are the 3 most borrowed books?\n\nSQL:\nSELECT b.title, COUNT(*) AS loans FROM loans l JOIN books b ON l.book_id = b.book_id GROUP BY b.title ORDER BY loans DESC;\n\nResult:\n[{\"title\": \"Dune\", \"loans\": 9}, {\"title\": \"Emma\", \"loans\": 7}, {\"title\": \"Ulysses\", \"loans\": 6}, {\"title\": \"Beloved\", \"loans\": 4}]"
+        },
+        {
+          "role": "assistant",
+          "content": "{\"verdict\": \"incorrect\", \"issues\": [{\"description\": \"The question asks for the top 3 books but the query returns every book.\", \"evidence\": \"There is no LIMIT 3; the result has 4 rows.\"}], \"explanation\": \"Ranking is right but the result is not restricted to three books.\", \"revised_sql\": \"SELECT b.title, COUNT(*) AS loans FROM loans l JOIN books b ON l.book_id = b.book_id GROUP BY b.title ORDER BY loans DESC LIMIT 3;\", \"confidence\": 0.95}"
+        },
+        {
+          "role": "user",
+          "content": "Schema:\n-- Business definitions (shown to the LLM with the schema):\n-- * revenue = gross item revenue, SUM(order_items.quantity * order_items.unit_price), before discounts.\n-- * order_discounts lists discounts applied to an order; an order can have several.\n-- * a share or rate is a fraction between 0 and 1; a percentage is between 0 and 100.\n-- * money columns are in dollars unless the column name says otherwise (shipping_cost_cents is in cents).\n-- * an order can be split into several shipments; delivered_date is NULL while a shipment is in transit.\n-- * customer_profiles columns are NULL when the value was never recorded.\n\nCREATE TABLE customers (\n    customer_id VARCHAR PRIMARY KEY,\n    customer_name VARCHAR NOT NULL,\n    segment VARCHAR NOT NULL,\n    region VARCHAR NOT NULL\n);\n\nCREATE TABLE products (\n    product_id VARCHAR PRIMARY KEY,\n    product_name VARCHAR NOT NULL,\n    category VARCHAR NOT NULL\n);\n\nCREATE TABLE orders (\n    order_id VARCHAR PRIMARY KEY,\n    customer_id VARCHAR NOT NULL,\n    order_date DATE NOT NULL,\n    status VARCHAR NOT NULL,\n    sales_channel VARCHAR NOT NULL,\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id)\n);\n\nCREATE TABLE order_discounts (\n    discount_id VARCHAR PRIMARY KEY,\n    order_id VARCHAR NOT NULL,\n    discount_code VARCHAR NOT NULL,\n    discount_amount DECIMAL(10, 2) NOT NULL,\n    FOREIGN KEY (order_id) REFERENCES orders(order_id)\n);\n\nCREATE TABLE order_items (\n    order_id VARCHAR NOT NULL,\n    customer_id VARCHAR NOT NULL,\n    product_id VARCHAR NOT NULL,\n    quantity INTEGER NOT NULL,\n    unit_price DECIMAL(10, 2) NOT NULL,\n    PRIMARY KEY (order_id, product_id),\n    FOREIGN KEY (order_id) REFERENCES orders(order_id),\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id),\n    FOREIGN KEY (product_id) REFERENCES products(product_id)\n);\n\nCREATE TABLE shipments (\n    shipment_id VARCHAR PRIMARY KEY,\n    order_id VARCHAR NOT NULL,\n    carrier VARCHAR NOT NULL,\n    shipped_date DATE NOT NULL,\n    delivered_date DATE,\n    shipping_cost_cents INTEGER NOT NULL,\n    FOREIGN KEY (order_id) REFERENCES orders(order_id)\n);\n\nCREATE TABLE customer_profiles (\n    customer_id VARCHAR PRIMARY KEY,\n    signup_channel VARCHAR,\n    age INTEGER,\n    newsletter BOOLEAN NOT NULL,\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id)\n);\n\nQuestion: What percentage of each category's revenue came from completed orders?\n\nSQL:\nWITH category_revenue AS (SELECT p.category, SUM(oi.quantity * oi.unit_price) AS total_revenue, SUM(CASE WHEN o.status = 'completed' THEN oi.quantity * oi.unit_price ELSE 0 END) AS completed_revenue FROM orders o JOIN order_items oi USING (order_id) JOIN products p USING (product_id) GROUP BY p.category) SELECT category, ROUND(100.0 * completed_revenue / total_revenue, 2) AS completed_pct FROM category_revenue ORDER BY category;\n\nResult:\n[{\"category\": \"Accessories\", \"completed_pct\": 66.67}, {\"category\": \"Hardware\", \"completed_pct\": 100.0}]"
+        }
+      ],
+      "response": {
+        "role": "assistant",
+        "content": "I'll verify this query against the data, checking the status values, join behavior, and the computed percentages.",
+        "tool_calls": [
+          {
+            "id": "call-45547f05-f41c-4052-9800-6322c478b46f",
+            "type": "function",
+            "function": {
+              "name": "run_sql",
+              "arguments": "{\"query\":\"SELECT DISTINCT status FROM orders ORDER BY status;\"}"
+            }
+          },
+          {
+            "id": "call-14405ec6-16d1-409a-b517-9f6ae868ec24",
+            "type": "function",
+            "function": {
+              "name": "run_sql",
+              "arguments": "{\"query\":\"SELECT p.category,\\n       SUM(oi.quantity * oi.unit_price) AS total_revenue,\\n       SUM(CASE WHEN o.status = 'completed' THEN oi.quantity * oi.unit_price ELSE 0 END) AS completed_revenue,\\n       ROUND(100.0 * SUM(CASE WHEN o.status = 'completed' THEN oi.quantity * oi.unit_price ELSE 0 END) / SUM(oi.quantity * oi.unit_price), 2) AS completed_pct\\nFROM orders o\\nJOIN order_items oi USING (order_id)\\nJOIN products p USING (product_id)\\nGROUP BY p.category\\nORDER BY p.category;\"}"
+            }
+          },
+          {
+            "id": "call-a658a33b-343a-4888-94fd-f636c1048afe",
+            "type": "function",
+            "function": {
+              "name": "run_sql",
+              "arguments": "{\"query\":\"SELECT COUNT(*) AS n_orders, COUNT(DISTINCT order_id) AS distinct_orders FROM order_items;\"}"
+            }
+          }
+        ]
+      },
+      "prompt_tokens": 1990,
+      "completion_tokens": 1301,
+      "cost_usd": 0.0,
+      "latency_ms": 41922.2,
+      "temperature": 0.0,
+      "error": null
+    },
+    {
+      "stage": "critic",
+      "messages": [
+        {
+          "role": "system",
+          "content": "You are a careful data analyst. You answer questions about a DuckDB database by writing SQL. You are reviewing a SQL analysis written to answer a question.\n\nDecide whether the query computes exactly what the question asks. A query can run without errors\nand return plausible numbers while still being wrong, so judge its meaning, not just whether it\nruns. Equally, do not invent problems: if the query is correct, say so. Different but equivalent\nformulations (CTEs, subqueries, USING joins, positional GROUP BY, etc.) are correct.\nReview every part of the query against the question:\n- tables and join conditions: are the join keys right, and can any join duplicate rows that are then aggregated?\n- filters: does the set of rows match the population the question describes, including literal values and date boundaries?\n- grouping: is the result at the level the question asks for?\n- aggregation: is the right quantity computed, with the right numerator, denominator and unit of averaging?\n- NULLs and empty results: could they distort the answer?\n\nYou have tools to inspect the schema and data and to run read-only queries. Use them to test your doubts before deciding, then call submit_verdict."
+        },
+        {
+          "role": "user",
+          "content": "Schema:\nCREATE TABLE members (member_id VARCHAR PRIMARY KEY, name VARCHAR, tier VARCHAR);\nCREATE TABLE books (book_id VARCHAR PRIMARY KEY, title VARCHAR, genre VARCHAR);\nCREATE TABLE loans (loan_id VARCHAR PRIMARY KEY, member_id VARCHAR REFERENCES members(member_id),\n                    book_id VARCHAR REFERENCES books(book_id), loan_date DATE, returned BOOLEAN);\n\nQuestion: How many loans has each member tier made?\n\nSQL:\nSELECT m.tier, COUNT(*) AS loans FROM members m JOIN loans l USING (member_id) GROUP BY 1;\n\nResult:\n[{\"tier\": \"gold\", \"loans\": 14}, {\"tier\": \"standard\", \"loans\": 31}]"
+        },
+        {
+          "role": "assistant",
+          "content": "{\"verdict\": \"correct\", \"issues\": [], \"explanation\": \"Each loan joins to exactly one member, so counting joined rows per tier counts loans per tier.\", \"revised_sql\": null, \"confidence\": 0.9}"
+        },
+        {
+          "role": "user",
+          "content": "Schema:\nCREATE TABLE members (member_id VARCHAR PRIMARY KEY, name VARCHAR, tier VARCHAR);\nCREATE TABLE books (book_id VARCHAR PRIMARY KEY, title VARCHAR, genre VARCHAR);\nCREATE TABLE loans (loan_id VARCHAR PRIMARY KEY, member_id VARCHAR REFERENCES members(member_id),\n                    book_id VARCHAR REFERENCES books(book_id), loan_date DATE, returned BOOLEAN);\n\nQuestion: What are the 3 most borrowed books?\n\nSQL:\nSELECT b.title, COUNT(*) AS loans FROM loans l JOIN books b ON l.book_id = b.book_id GROUP BY b.title ORDER BY loans DESC;\n\nResult:\n[{\"title\": \"Dune\", \"loans\": 9}, {\"title\": \"Emma\", \"loans\": 7}, {\"title\": \"Ulysses\", \"loans\": 6}, {\"title\": \"Beloved\", \"loans\": 4}]"
+        },
+        {
+          "role": "assistant",
+          "content": "{\"verdict\": \"incorrect\", \"issues\": [{\"description\": \"The question asks for the top 3 books but the query returns every book.\", \"evidence\": \"There is no LIMIT 3; the result has 4 rows.\"}], \"explanation\": \"Ranking is right but the result is not restricted to three books.\", \"revised_sql\": \"SELECT b.title, COUNT(*) AS loans FROM loans l JOIN books b ON l.book_id = b.book_id GROUP BY b.title ORDER BY loans DESC LIMIT 3;\", \"confidence\": 0.95}"
+        },
+        {
+          "role": "user",
+          "content": "Schema:\n-- Business definitions (shown to the LLM with the schema):\n-- * revenue = gross item revenue, SUM(order_items.quantity * order_items.unit_price), before discounts.\n-- * order_discounts lists discounts applied to an order; an order can have several.\n-- * a share or rate is a fraction between 0 and 1; a percentage is between 0 and 100.\n-- * money columns are in dollars unless the column name says otherwise (shipping_cost_cents is in cents).\n-- * an order can be split into several shipments; delivered_date is NULL while a shipment is in transit.\n-- * customer_profiles columns are NULL when the value was never recorded.\n\nCREATE TABLE customers (\n    customer_id VARCHAR PRIMARY KEY,\n    customer_name VARCHAR NOT NULL,\n    segment VARCHAR NOT NULL,\n    region VARCHAR NOT NULL\n);\n\nCREATE TABLE products (\n    product_id VARCHAR PRIMARY KEY,\n    product_name VARCHAR NOT NULL,\n    category VARCHAR NOT NULL\n);\n\nCREATE TABLE orders (\n    order_id VARCHAR PRIMARY KEY,\n    customer_id VARCHAR NOT NULL,\n    order_date DATE NOT NULL,\n    status VARCHAR NOT NULL,\n    sales_channel VARCHAR NOT NULL,\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id)\n);\n\nCREATE TABLE order_discounts (\n    discount_id VARCHAR PRIMARY KEY,\n    order_id VARCHAR NOT NULL,\n    discount_code VARCHAR NOT NULL,\n    discount_amount DECIMAL(10, 2) NOT NULL,\n    FOREIGN KEY (order_id) REFERENCES orders(order_id)\n);\n\nCREATE TABLE order_items (\n    order_id VARCHAR NOT NULL,\n    customer_id VARCHAR NOT NULL,\n    product_id VARCHAR NOT NULL,\n    quantity INTEGER NOT NULL,\n    unit_price DECIMAL(10, 2) NOT NULL,\n    PRIMARY KEY (order_id, product_id),\n    FOREIGN KEY (order_id) REFERENCES orders(order_id),\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id),\n    FOREIGN KEY (product_id) REFERENCES products(product_id)\n);\n\nCREATE TABLE shipments (\n    shipment_id VARCHAR PRIMARY KEY,\n    order_id VARCHAR NOT NULL,\n    carrier VARCHAR NOT NULL,\n    shipped_date DATE NOT NULL,\n    delivered_date DATE,\n    shipping_cost_cents INTEGER NOT NULL,\n    FOREIGN KEY (order_id) REFERENCES orders(order_id)\n);\n\nCREATE TABLE customer_profiles (\n    customer_id VARCHAR PRIMARY KEY,\n    signup_channel VARCHAR,\n    age INTEGER,\n    newsletter BOOLEAN NOT NULL,\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id)\n);\n\nQuestion: What percentage of each category's revenue came from completed orders?\n\nSQL:\nWITH category_revenue AS (SELECT p.category, SUM(oi.quantity * oi.unit_price) AS total_revenue, SUM(CASE WHEN o.status = 'completed' THEN oi.quantity * oi.unit_price ELSE 0 END) AS completed_revenue FROM orders o JOIN order_items oi USING (order_id) JOIN products p USING (product_id) GROUP BY p.category) SELECT category, ROUND(100.0 * completed_revenue / total_revenue, 2) AS completed_pct FROM category_revenue ORDER BY category;\n\nResult:\n[{\"category\": \"Accessories\", \"completed_pct\": 66.67}, {\"category\": \"Hardware\", \"completed_pct\": 100.0}]"
+        },
+        {
+          "role": "assistant",
+          "content": "I'll verify this query against the data, checking the status values, join behavior, and the computed percentages.",
+          "tool_calls": [
+            {
+              "id": "call-45547f05-f41c-4052-9800-6322c478b46f",
+              "type": "function",
+              "function": {
+                "name": "run_sql",
+                "arguments": "{\"query\":\"SELECT DISTINCT status FROM orders ORDER BY status;\"}"
+              }
+            },
+            {
+              "id": "call-14405ec6-16d1-409a-b517-9f6ae868ec24",
+              "type": "function",
+              "function": {
+                "name": "run_sql",
+                "arguments": "{\"query\":\"SELECT p.category,\\n       SUM(oi.quantity * oi.unit_price) AS total_revenue,\\n       SUM(CASE WHEN o.status = 'completed' THEN oi.quantity * oi.unit_price ELSE 0 END) AS completed_revenue,\\n       ROUND(100.0 * SUM(CASE WHEN o.status = 'completed' THEN oi.quantity * oi.unit_price ELSE 0 END) / SUM(oi.quantity * oi.unit_price), 2) AS completed_pct\\nFROM orders o\\nJOIN order_items oi USING (order_id)\\nJOIN products p USING (product_id)\\nGROUP BY p.category\\nORDER BY p.category;\"}"
+              }
+            },
+            {
+              "id": "call-a658a33b-343a-4888-94fd-f636c1048afe",
+              "type": "function",
+              "function": {
+                "name": "run_sql",
+                "arguments": "{\"query\":\"SELECT COUNT(*) AS n_orders, COUNT(DISTINCT order_id) AS distinct_orders FROM order_items;\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call-45547f05-f41c-4052-9800-6322c478b46f",
+          "content": "{\"columns\": [\"status\"], \"rows\": [{\"status\": \"cancelled\"}, {\"status\": \"completed\"}], \"row_count\": 2, \"truncated\": false}"
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call-14405ec6-16d1-409a-b517-9f6ae868ec24",
+          "content": "{\"columns\": [\"category\", \"total_revenue\", \"completed_revenue\", \"completed_pct\"], \"rows\": [{\"category\": \"Accessories\", \"total_revenue\": 150.0, \"completed_revenue\": 100.0, \"completed_pct\": 66.67}, {\"category\": \"Hardware\", \"total_revenue\": 150.0, \"completed_revenue\": 150.0, \"completed_pct\": 100.0}], \"row_count\": 2, \"truncated\": false}"
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call-a658a33b-343a-4888-94fd-f636c1048afe",
+          "content": "{\"columns\": [\"n_orders\", \"distinct_orders\"], \"rows\": [{\"n_orders\": 7, \"distinct_orders\": 6}], \"row_count\": 1, \"truncated\": false}"
+        }
+      ],
+      "response": {
+        "role": "assistant",
+        "content": "",
+        "tool_calls": [
+          {
+            "id": "call-16e882da-7e64-4bf1-82ea-8e02a9cf10a3",
+            "type": "function",
+            "function": {
+              "name": "run_sql",
+              "arguments": "{\"query\":\"SELECT o.order_id, o.status, oi.product_id, oi.quantity, oi.unit_price, oi.quantity*oi.unit_price AS rev, p.category\\nFROM orders o JOIN order_items oi USING (order_id) JOIN products p USING (product_id)\\nORDER BY p.category, o.order_id;\"}"
+            }
+          },
+          {
+            "id": "call-7772d8d8-7b6b-4f9c-b1c4-ed6309b4a94d",
+            "type": "function",
+            "function": {
+              "name": "run_sql",
+              "arguments": "{\"query\":\"SELECT COUNT(*) AS orders_without_items FROM orders o WHERE NOT EXISTS (SELECT 1 FROM order_items oi WHERE oi.order_id = o.order_id);\"}"
+            }
+          }
+        ]
+      },
+      "prompt_tokens": 2474,
+      "completion_tokens": 418,
+      "cost_usd": 0.0,
+      "latency_ms": 7758.8,
+      "temperature": 0.0,
+      "error": null
+    },
+    {
+      "stage": "critic",
+      "messages": [
+        {
+          "role": "system",
+          "content": "You are a careful data analyst. You answer questions about a DuckDB database by writing SQL. You are reviewing a SQL analysis written to answer a question.\n\nDecide whether the query computes exactly what the question asks. A query can run without errors\nand return plausible numbers while still being wrong, so judge its meaning, not just whether it\nruns. Equally, do not invent problems: if the query is correct, say so. Different but equivalent\nformulations (CTEs, subqueries, USING joins, positional GROUP BY, etc.) are correct.\nReview every part of the query against the question:\n- tables and join conditions: are the join keys right, and can any join duplicate rows that are then aggregated?\n- filters: does the set of rows match the population the question describes, including literal values and date boundaries?\n- grouping: is the result at the level the question asks for?\n- aggregation: is the right quantity computed, with the right numerator, denominator and unit of averaging?\n- NULLs and empty results: could they distort the answer?\n\nYou have tools to inspect the schema and data and to run read-only queries. Use them to test your doubts before deciding, then call submit_verdict."
+        },
+        {
+          "role": "user",
+          "content": "Schema:\nCREATE TABLE members (member_id VARCHAR PRIMARY KEY, name VARCHAR, tier VARCHAR);\nCREATE TABLE books (book_id VARCHAR PRIMARY KEY, title VARCHAR, genre VARCHAR);\nCREATE TABLE loans (loan_id VARCHAR PRIMARY KEY, member_id VARCHAR REFERENCES members(member_id),\n                    book_id VARCHAR REFERENCES books(book_id), loan_date DATE, returned BOOLEAN);\n\nQuestion: How many loans has each member tier made?\n\nSQL:\nSELECT m.tier, COUNT(*) AS loans FROM members m JOIN loans l USING (member_id) GROUP BY 1;\n\nResult:\n[{\"tier\": \"gold\", \"loans\": 14}, {\"tier\": \"standard\", \"loans\": 31}]"
+        },
+        {
+          "role": "assistant",
+          "content": "{\"verdict\": \"correct\", \"issues\": [], \"explanation\": \"Each loan joins to exactly one member, so counting joined rows per tier counts loans per tier.\", \"revised_sql\": null, \"confidence\": 0.9}"
+        },
+        {
+          "role": "user",
+          "content": "Schema:\nCREATE TABLE members (member_id VARCHAR PRIMARY KEY, name VARCHAR, tier VARCHAR);\nCREATE TABLE books (book_id VARCHAR PRIMARY KEY, title VARCHAR, genre VARCHAR);\nCREATE TABLE loans (loan_id VARCHAR PRIMARY KEY, member_id VARCHAR REFERENCES members(member_id),\n                    book_id VARCHAR REFERENCES books(book_id), loan_date DATE, returned BOOLEAN);\n\nQuestion: What are the 3 most borrowed books?\n\nSQL:\nSELECT b.title, COUNT(*) AS loans FROM loans l JOIN books b ON l.book_id = b.book_id GROUP BY b.title ORDER BY loans DESC;\n\nResult:\n[{\"title\": \"Dune\", \"loans\": 9}, {\"title\": \"Emma\", \"loans\": 7}, {\"title\": \"Ulysses\", \"loans\": 6}, {\"title\": \"Beloved\", \"loans\": 4}]"
+        },
+        {
+          "role": "assistant",
+          "content": "{\"verdict\": \"incorrect\", \"issues\": [{\"description\": \"The question asks for the top 3 books but the query returns every book.\", \"evidence\": \"There is no LIMIT 3; the result has 4 rows.\"}], \"explanation\": \"Ranking is right but the result is not restricted to three books.\", \"revised_sql\": \"SELECT b.title, COUNT(*) AS loans FROM loans l JOIN books b ON l.book_id = b.book_id GROUP BY b.title ORDER BY loans DESC LIMIT 3;\", \"confidence\": 0.95}"
+        },
+        {
+          "role": "user",
+          "content": "Schema:\n-- Business definitions (shown to the LLM with the schema):\n-- * revenue = gross item revenue, SUM(order_items.quantity * order_items.unit_price), before discounts.\n-- * order_discounts lists discounts applied to an order; an order can have several.\n-- * a share or rate is a fraction between 0 and 1; a percentage is between 0 and 100.\n-- * money columns are in dollars unless the column name says otherwise (shipping_cost_cents is in cents).\n-- * an order can be split into several shipments; delivered_date is NULL while a shipment is in transit.\n-- * customer_profiles columns are NULL when the value was never recorded.\n\nCREATE TABLE customers (\n    customer_id VARCHAR PRIMARY KEY,\n    customer_name VARCHAR NOT NULL,\n    segment VARCHAR NOT NULL,\n    region VARCHAR NOT NULL\n);\n\nCREATE TABLE products (\n    product_id VARCHAR PRIMARY KEY,\n    product_name VARCHAR NOT NULL,\n    category VARCHAR NOT NULL\n);\n\nCREATE TABLE orders (\n    order_id VARCHAR PRIMARY KEY,\n    customer_id VARCHAR NOT NULL,\n    order_date DATE NOT NULL,\n    status VARCHAR NOT NULL,\n    sales_channel VARCHAR NOT NULL,\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id)\n);\n\nCREATE TABLE order_discounts (\n    discount_id VARCHAR PRIMARY KEY,\n    order_id VARCHAR NOT NULL,\n    discount_code VARCHAR NOT NULL,\n    discount_amount DECIMAL(10, 2) NOT NULL,\n    FOREIGN KEY (order_id) REFERENCES orders(order_id)\n);\n\nCREATE TABLE order_items (\n    order_id VARCHAR NOT NULL,\n    customer_id VARCHAR NOT NULL,\n    product_id VARCHAR NOT NULL,\n    quantity INTEGER NOT NULL,\n    unit_price DECIMAL(10, 2) NOT NULL,\n    PRIMARY KEY (order_id, product_id),\n    FOREIGN KEY (order_id) REFERENCES orders(order_id),\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id),\n    FOREIGN KEY (product_id) REFERENCES products(product_id)\n);\n\nCREATE TABLE shipments (\n    shipment_id VARCHAR PRIMARY KEY,\n    order_id VARCHAR NOT NULL,\n    carrier VARCHAR NOT NULL,\n    shipped_date DATE NOT NULL,\n    delivered_date DATE,\n    shipping_cost_cents INTEGER NOT NULL,\n    FOREIGN KEY (order_id) REFERENCES orders(order_id)\n);\n\nCREATE TABLE customer_profiles (\n    customer_id VARCHAR PRIMARY KEY,\n    signup_channel VARCHAR,\n    age INTEGER,\n    newsletter BOOLEAN NOT NULL,\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id)\n);\n\nQuestion: What percentage of each category's revenue came from completed orders?\n\nSQL:\nWITH category_revenue AS (SELECT p.category, SUM(oi.quantity * oi.unit_price) AS total_revenue, SUM(CASE WHEN o.status = 'completed' THEN oi.quantity * oi.unit_price ELSE 0 END) AS completed_revenue FROM orders o JOIN order_items oi USING (order_id) JOIN products p USING (product_id) GROUP BY p.category) SELECT category, ROUND(100.0 * completed_revenue / total_revenue, 2) AS completed_pct FROM category_revenue ORDER BY category;\n\nResult:\n[{\"category\": \"Accessories\", \"completed_pct\": 66.67}, {\"category\": \"Hardware\", \"completed_pct\": 100.0}]"
+        },
+        {
+          "role": "assistant",
+          "content": "I'll verify this query against the data, checking the status values, join behavior, and the computed percentages.",
+          "tool_calls": [
+            {
+              "id": "call-45547f05-f41c-4052-9800-6322c478b46f",
+              "type": "function",
+              "function": {
+                "name": "run_sql",
+                "arguments": "{\"query\":\"SELECT DISTINCT status FROM orders ORDER BY status;\"}"
+              }
+            },
+            {
+              "id": "call-14405ec6-16d1-409a-b517-9f6ae868ec24",
+              "type": "function",
+              "function": {
+                "name": "run_sql",
+                "arguments": "{\"query\":\"SELECT p.category,\\n       SUM(oi.quantity * oi.unit_price) AS total_revenue,\\n       SUM(CASE WHEN o.status = 'completed' THEN oi.quantity * oi.unit_price ELSE 0 END) AS completed_revenue,\\n       ROUND(100.0 * SUM(CASE WHEN o.status = 'completed' THEN oi.quantity * oi.unit_price ELSE 0 END) / SUM(oi.quantity * oi.unit_price), 2) AS completed_pct\\nFROM orders o\\nJOIN order_items oi USING (order_id)\\nJOIN products p USING (product_id)\\nGROUP BY p.category\\nORDER BY p.category;\"}"
+              }
+            },
+            {
+              "id": "call-a658a33b-343a-4888-94fd-f636c1048afe",
+              "type": "function",
+              "function": {
+                "name": "run_sql",
+                "arguments": "{\"query\":\"SELECT COUNT(*) AS n_orders, COUNT(DISTINCT order_id) AS distinct_orders FROM order_items;\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call-45547f05-f41c-4052-9800-6322c478b46f",
+          "content": "{\"columns\": [\"status\"], \"rows\": [{\"status\": \"cancelled\"}, {\"status\": \"completed\"}], \"row_count\": 2, \"truncated\": false}"
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call-14405ec6-16d1-409a-b517-9f6ae868ec24",
+          "content": "{\"columns\": [\"category\", \"total_revenue\", \"completed_revenue\", \"completed_pct\"], \"rows\": [{\"category\": \"Accessories\", \"total_revenue\": 150.0, \"completed_revenue\": 100.0, \"completed_pct\": 66.67}, {\"category\": \"Hardware\", \"total_revenue\": 150.0, \"completed_revenue\": 150.0, \"completed_pct\": 100.0}], \"row_count\": 2, \"truncated\": false}"
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call-a658a33b-343a-4888-94fd-f636c1048afe",
+          "content": "{\"columns\": [\"n_orders\", \"distinct_orders\"], \"rows\": [{\"n_orders\": 7, \"distinct_orders\": 6}], \"row_count\": 1, \"truncated\": false}"
+        },
+        {
+          "role": "assistant",
+          "content": "",
+          "tool_calls": [
+            {
+              "id": "call-16e882da-7e64-4bf1-82ea-8e02a9cf10a3",
+              "type": "function",
+              "function": {
+                "name": "run_sql",
+                "arguments": "{\"query\":\"SELECT o.order_id, o.status, oi.product_id, oi.quantity, oi.unit_price, oi.quantity*oi.unit_price AS rev, p.category\\nFROM orders o JOIN order_items oi USING (order_id) JOIN products p USING (product_id)\\nORDER BY p.category, o.order_id;\"}"
+              }
+            },
+            {
+              "id": "call-7772d8d8-7b6b-4f9c-b1c4-ed6309b4a94d",
+              "type": "function",
+              "function": {
+                "name": "run_sql",
+                "arguments": "{\"query\":\"SELECT COUNT(*) AS orders_without_items FROM orders o WHERE NOT EXISTS (SELECT 1 FROM order_items oi WHERE oi.order_id = o.order_id);\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call-16e882da-7e64-4bf1-82ea-8e02a9cf10a3",
+          "content": "{\"columns\": [\"order_id\", \"status\", \"product_id\", \"quantity\", \"unit_price\", \"rev\", \"category\"], \"rows\": [{\"order_id\": \"O1004\", \"status\": \"cancelled\", \"product_id\": \"P003\", \"quantity\": 1, \"unit_price\": 50.0, \"rev\": 50.0, \"category\": \"Accessories\"}, {\"order_id\": \"O1005\", \"status\": \"completed\", \"product_id\": \"P003\", \"quantity\": 2, \"unit_price\": 50.0, \"rev\": 100.0, \"category\": \"Accessories\"}, {\"order_id\": \"O1001\", \"status\": \"completed\", \"product_id\": \"P001\", \"quantity\": 2, \"unit_price\": 10.0, \"rev\": 20.0, \"category\": \"Hardware\"}, {\"order_id\": \"O1001\", \"status\": \"completed\", \"product_id\": \"P002\", \"quantity\": 1, \"unit_price\": 20.0, \"rev\": 20.0, \"category\": \"Hardware\"}, {\"order_id\": \"O1002\", \"status\": \"completed\", \"product_id\": \"P001\", \"quantity\": 1, \"unit_price\": 10.0, \"rev\": 10.0, \"category\": \"Hardware\"}, {\"order_id\": \"O1003\", \"status\": \"completed\", \"product_id\": \"P002\", \"quantity\": 3, \"unit_price\": 20.0, \"rev\": 60.0, \"category\": \"Hardware\"}, {\"order_id\": \"O1006\", \"status\": \"completed\", \"product_id\": \"P001\", \"quantity\": 4, \"unit_price\": 10.0, \"rev\": 40.0, \"category\": \"Hardware\"}], \"row_count\": 7, \"truncated\": false}"
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call-7772d8d8-7b6b-4f9c-b1c4-ed6309b4a94d",
+          "content": "{\"columns\": [\"orders_without_items\"], \"rows\": [{\"orders_without_items\": 0}], \"row_count\": 1, \"truncated\": false}"
+        }
+      ],
+      "response": {
+        "role": "assistant",
+        "content": "{\"verdict\": \"correct\", \"issues\": [], \"explanation\": \"The query joins orders to order_items and products, groups by category, and computes completed revenue over total revenue as a percentage. Status values are only 'completed' and 'cancelled', so the CASE filter matches the intended population. The join does not duplicate rows (order_items PK is order_id+product_id, and each order has items). Revenue is gross item revenue as defined, and the percentage is scaled by 100.0 as required. Verified numbers: Accessories 100/150 = 66.67%, Hardware 150/150 = 100.0%.\", \"revised_sql\": null, \"confidence\": 0.95}"
+      },
+      "prompt_tokens": 3092,
+      "completion_tokens": 152,
+      "cost_usd": 0.0,
+      "latency_ms": 8637.5,
+      "temperature": 0.0,
+      "error": null
+    }
+  ],
+  "totals": {
+    "llm_calls": 3,
+    "prompt_tokens": 7556,
+    "completion_tokens": 1871,
+    "cost_usd": 0.0,
+    "llm_latency_ms": 58318.5
+  }
+}

@@ -1,0 +1,97 @@
+{
+  "case_id": "case_044_channel_completion_rate",
+  "mode": "self_critique",
+  "model": "nim-nemotron-lightning-30b",
+  "model_id": "nvidia/nemotron-3.5-lightning-30b-a3b",
+  "question": "What percentage of orders in each sales channel were completed?",
+  "reviewed_sql": "SELECT \n    sales_channel,\n    COUNT(DISTINCT order_id) AS total_orders,\n    COUNT(DISTINCT CASE WHEN status = 'completed' THEN order_id END) AS completed_orders,\n    (COUNT(DISTINCT CASE WHEN status = 'completed' THEN order_id END)::DECIMAL / COUNT(DISTINCT order_id)) * 100 AS completion_rate_pct\nFROM orders\nGROUP BY sales_channel\nORDER BY sales_channel",
+  "output": {
+    "flagged": false,
+    "verdict": "correct",
+    "issues": [],
+    "explanation": "The query correctly computes the percentage of completed orders per sales channel using the orders.status = 'completed' flag. All orders have a non\u2011NULL sales_channel (NOT NULL constraint), and the rates are calculated as (completed_orders / total_orders) * 100, matching the question's request.",
+    "revised_sql": null,
+    "confidence": 0.95,
+    "reviewed_execution": {
+      "columns": [
+        "sales_channel",
+        "total_orders",
+        "completed_orders",
+        "completion_rate_pct"
+      ],
+      "rows": [
+        {
+          "sales_channel": "online",
+          "total_orders": 3,
+          "completed_orders": 2,
+          "completion_rate_pct": 66.66666666666666
+        },
+        {
+          "sales_channel": "partner",
+          "total_orders": 1,
+          "completed_orders": 1,
+          "completion_rate_pct": 100.0
+        },
+        {
+          "sales_channel": "retail",
+          "total_orders": 2,
+          "completed_orders": 2,
+          "completion_rate_pct": 100.0
+        }
+      ],
+      "row_count": 3,
+      "truncated": false
+    },
+    "trace": []
+  },
+  "error": null,
+  "wall_time_ms": 18049.4,
+  "llm_calls": [
+    {
+      "stage": "self_critic",
+      "messages": [
+        {
+          "role": "system",
+          "content": "You are a careful data analyst. You answer questions about a DuckDB database by writing SQL. You are reviewing a SQL analysis written to answer a question.\n\nDecide whether the query computes exactly what the question asks. A query can run without errors\nand return plausible numbers while still being wrong, so judge its meaning, not just whether it\nruns. Equally, do not invent problems: if the query is correct, say so. Different but equivalent\nformulations (CTEs, subqueries, USING joins, positional GROUP BY, etc.) are correct.\nReview every part of the query against the question:\n- tables and join conditions: are the join keys right, and can any join duplicate rows that are then aggregated?\n- filters: does the set of rows match the population the question describes, including literal values and date boundaries?\n- grouping: is the result at the level the question asks for?\n- aggregation: is the right quantity computed, with the right numerator, denominator and unit of averaging?\n- NULLs and empty results: could they distort the answer?\n\nRespond with a JSON object:\n{\"verdict\": \"correct\" or \"incorrect\",\n \"issues\": [{\"description\": \"<what is wrong>\", \"evidence\": \"<how you know>\"}],\n \"explanation\": \"<short summary of your judgement>\",\n \"revised_sql\": \"<a corrected DuckDB SELECT statement, or null if the query is correct>\",\n \"confidence\": <number between 0 and 1>}\nUse an empty issues list when the verdict is correct."
+        },
+        {
+          "role": "user",
+          "content": "Schema:\nCREATE TABLE members (member_id VARCHAR PRIMARY KEY, name VARCHAR, tier VARCHAR);\nCREATE TABLE books (book_id VARCHAR PRIMARY KEY, title VARCHAR, genre VARCHAR);\nCREATE TABLE loans (loan_id VARCHAR PRIMARY KEY, member_id VARCHAR REFERENCES members(member_id),\n                    book_id VARCHAR REFERENCES books(book_id), loan_date DATE, returned BOOLEAN);\n\nQuestion: How many loans has each member tier made?\n\nSQL:\nSELECT m.tier, COUNT(*) AS loans FROM members m JOIN loans l USING (member_id) GROUP BY 1;\n\nResult:\n[{\"tier\": \"gold\", \"loans\": 14}, {\"tier\": \"standard\", \"loans\": 31}]"
+        },
+        {
+          "role": "assistant",
+          "content": "{\"verdict\": \"correct\", \"issues\": [], \"explanation\": \"Each loan joins to exactly one member, so counting joined rows per tier counts loans per tier.\", \"revised_sql\": null, \"confidence\": 0.9}"
+        },
+        {
+          "role": "user",
+          "content": "Schema:\nCREATE TABLE members (member_id VARCHAR PRIMARY KEY, name VARCHAR, tier VARCHAR);\nCREATE TABLE books (book_id VARCHAR PRIMARY KEY, title VARCHAR, genre VARCHAR);\nCREATE TABLE loans (loan_id VARCHAR PRIMARY KEY, member_id VARCHAR REFERENCES members(member_id),\n                    book_id VARCHAR REFERENCES books(book_id), loan_date DATE, returned BOOLEAN);\n\nQuestion: What are the 3 most borrowed books?\n\nSQL:\nSELECT b.title, COUNT(*) AS loans FROM loans l JOIN books b ON l.book_id = b.book_id GROUP BY b.title ORDER BY loans DESC;\n\nResult:\n[{\"title\": \"Dune\", \"loans\": 9}, {\"title\": \"Emma\", \"loans\": 7}, {\"title\": \"Ulysses\", \"loans\": 6}, {\"title\": \"Beloved\", \"loans\": 4}]"
+        },
+        {
+          "role": "assistant",
+          "content": "{\"verdict\": \"incorrect\", \"issues\": [{\"description\": \"The question asks for the top 3 books but the query returns every book.\", \"evidence\": \"There is no LIMIT 3; the result has 4 rows.\"}], \"explanation\": \"Ranking is right but the result is not restricted to three books.\", \"revised_sql\": \"SELECT b.title, COUNT(*) AS loans FROM loans l JOIN books b ON l.book_id = b.book_id GROUP BY b.title ORDER BY loans DESC LIMIT 3;\", \"confidence\": 0.95}"
+        },
+        {
+          "role": "user",
+          "content": "Schema:\n-- Business definitions (shown to the LLM with the schema):\n-- * revenue = gross item revenue, SUM(order_items.quantity * order_items.unit_price), before discounts.\n-- * order_discounts lists discounts applied to an order; an order can have several.\n-- * a share or rate is a fraction between 0 and 1; a percentage is between 0 and 100.\n-- * money columns are in dollars unless the column name says otherwise (shipping_cost_cents is in cents).\n-- * an order can be split into several shipments; delivered_date is NULL while a shipment is in transit.\n-- * customer_profiles columns are NULL when the value was never recorded.\n\nCREATE TABLE customers (\n    customer_id VARCHAR PRIMARY KEY,\n    customer_name VARCHAR NOT NULL,\n    segment VARCHAR NOT NULL,\n    region VARCHAR NOT NULL\n);\n\nCREATE TABLE products (\n    product_id VARCHAR PRIMARY KEY,\n    product_name VARCHAR NOT NULL,\n    category VARCHAR NOT NULL\n);\n\nCREATE TABLE orders (\n    order_id VARCHAR PRIMARY KEY,\n    customer_id VARCHAR NOT NULL,\n    order_date DATE NOT NULL,\n    status VARCHAR NOT NULL,\n    sales_channel VARCHAR NOT NULL,\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id)\n);\n\nCREATE TABLE order_discounts (\n    discount_id VARCHAR PRIMARY KEY,\n    order_id VARCHAR NOT NULL,\n    discount_code VARCHAR NOT NULL,\n    discount_amount DECIMAL(10, 2) NOT NULL,\n    FOREIGN KEY (order_id) REFERENCES orders(order_id)\n);\n\nCREATE TABLE order_items (\n    order_id VARCHAR NOT NULL,\n    customer_id VARCHAR NOT NULL,\n    product_id VARCHAR NOT NULL,\n    quantity INTEGER NOT NULL,\n    unit_price DECIMAL(10, 2) NOT NULL,\n    PRIMARY KEY (order_id, product_id),\n    FOREIGN KEY (order_id) REFERENCES orders(order_id),\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id),\n    FOREIGN KEY (product_id) REFERENCES products(product_id)\n);\n\nCREATE TABLE shipments (\n    shipment_id VARCHAR PRIMARY KEY,\n    order_id VARCHAR NOT NULL,\n    carrier VARCHAR NOT NULL,\n    shipped_date DATE NOT NULL,\n    delivered_date DATE,\n    shipping_cost_cents INTEGER NOT NULL,\n    FOREIGN KEY (order_id) REFERENCES orders(order_id)\n);\n\nCREATE TABLE customer_profiles (\n    customer_id VARCHAR PRIMARY KEY,\n    signup_channel VARCHAR,\n    age INTEGER,\n    newsletter BOOLEAN NOT NULL,\n    FOREIGN KEY (customer_id) REFERENCES customers(customer_id)\n);\n\nQuestion: What percentage of orders in each sales channel were completed?\n\nYour plan:\n1. Step 1: Identify the source table and define the order population. The `orders` table is the only table containing `sales_channel` and `status`. The total population is all rows in `orders`; \"completed\" orders will be determined by `orders.status` (to be validated in later steps).\n2. Step 2: Explore status and channel distributions. Check distinct `status` values and count orders per `sales_channel` to understand what constitutes completion and to confirm there are no NULL `sales_channel` entries (per schema NOT NULL constraint).\n3. Step 3: Finalize the completion criterion. Based on step 2, select the flag (e.g., `orders.status = 'completed'`). If the business defines completion via delivery, an order is completed when all associated `shipments` have `delivered_date IS NOT NULL`; otherwise, use the `orders.status` flag.\n4. Step 4: Aggregate by sales_channel. Group the order population by `sales_channel`. For each group, compute total_orders = COUNT(DISTINCT order_id) and completed_orders = COUNT(DISTINCT CASE WHEN [completion_flag] THEN order_id END).\n5. Step 5: Calculate rates and validate. Compute completion_rate = (completed_orders / total_orders) * 100. Perform data quality checks: ensure rates are between 0 and 100, every order has a non-NULL `sales_channel`, and no statuses indicating cancellation/return are incorrectly counted as completed.\n\nYour tool calls:\n1. inspect_table({\"table_name\": \"orders\"}) -> {\"table\": \"orders\", \"row_count\": 6, \"columns\": {\"order_id\": {\"distinct\": 6, \"nulls\": 0}, \"customer_id\": {\"distinct\": 4, \"nulls\": 0}, \"order_date\": {\"distinct\": 6, \"nulls\": 0}, \"status\": {\"distinct\": 2, \"nulls\": 0}, \"sales_channel\": {\"distinct\": 3, \"nulls\": 0}}, \"sample_rows\": [{\"order_id\": \"O1001\", \"customer_id\": \"C001\", \"order_date\": \"2026-01-05\", \"status\": \"completed\", \"sales_channel\": \"online\"}, {\"order_id\": \"O1002\", \"customer_id\": \"C001\", \"order_date\": \"2026-01-10\", \"status\": \"completed\", \"sales_channel\": \"online\"}, {\"order_id\": \"O1003\", \"customer_id\": \"C002\", \"order_date\": \"2026-01-11\", \"...(truncated)\n2. run_sql({\"query\": \"SELECT DISTINCT status FROM orders\"}) -> {\"columns\": [\"status\"], \"rows\": [{\"status\": \"cancelled\"}, {\"status\": \"completed\"}], \"row_count\": 2, \"truncated\": false}\n3. run_sql({\"query\": \"SELECT sales_channel, status, COUNT(*) as cnt FROM orders GROUP BY sales_channel, status ORDER BY sales_channel, status\"}) -> {\"columns\": [\"sales_channel\", \"status\", \"cnt\"], \"rows\": [{\"sales_channel\": \"online\", \"status\": \"cancelled\", \"cnt\": 1}, {\"sales_channel\": \"online\", \"status\": \"completed\", \"cnt\": 2}, {\"sales_channel\": \"partner\", \"status\": \"completed\", \"cnt\": 1}, {\"sales_channel\": \"retail\", \"status\": \"completed\", \"cnt\": 2}], \"row_count\": 4, \"truncated\": false}\n4. run_sql({\"query\": \"SELECT \\n    sales_channel,\\n    COUNT(DISTINCT order_id) AS total_orders,\\n    COUNT(DISTINCT CASE WHEN status = 'completed' THEN order_id END) AS completed_orders,\\n    (COUNT(DISTINCT CASE WHEN status = 'completed' THEN order_id END)::DECIMAL / COUNT(DISTINCT order_id)) * 100 AS completion_rate_pct\\nFROM orders\\nGROUP BY sales_channel\\nORDER BY sales_channel\"}) -> {\"columns\": [\"sales_channel\", \"total_orders\", \"completed_orders\", \"completion_rate_pct\"], \"rows\": [{\"sales_channel\": \"online\", \"total_orders\": 3, \"completed_orders\": 2, \"completion_rate_pct\": 66.66666666666666}, {\"sales_channel\": \"partner\", \"total_orders\": 1, \"completed_orders\": 1, \"completion_rate_pct\": 100.0}, {\"sales_channel\": \"retail\", \"total_orders\": 2, \"completed_orders\": 2, \"completion_rate_pct\": 100.0}], \"row_count\": 3, \"truncated\": false}\n\nYour reasoning: The query calculates the percentage of completed orders per sales channel from the orders table. Status 'completed' defines completion, and all orders have non-NULL sales_channel per the NOT NULL constraint. The rates are: online 66.67%, partner 100%, retail 100%.\n\nYour final SQL:\nSELECT \n    sales_channel,\n    COUNT(DISTINCT order_id) AS total_orders,\n    COUNT(DISTINCT CASE WHEN status = 'completed' THEN order_id END) AS completed_orders,\n    (COUNT(DISTINCT CASE WHEN status = 'completed' THEN order_id END)::DECIMAL / COUNT(DISTINCT order_id)) * 100 AS completion_rate_pct\nFROM orders\nGROUP BY sales_channel\nORDER BY sales_channel\n\nResult:\n[{\"sales_channel\": \"online\", \"total_orders\": 3, \"completed_orders\": 2, \"completion_rate_pct\": 66.66666666666666}, {\"sales_channel\": \"partner\", \"total_orders\": 1, \"completed_orders\": 1, \"completion_rate_pct\": 100.0}, {\"sales_channel\": \"retail\", \"total_orders\": 2, \"completed_orders\": 2, \"completion_rate_pct\": 100.0}]\n\nReview your own analysis above as a strict reviewer."
+        }
+      ],
+      "response": {
+        "role": "assistant",
+        "content": "{\"verdict\": \"correct\", \"issues\": [], \"explanation\": \"The query correctly computes the percentage of completed orders per sales channel using the orders.status = 'completed' flag. All orders have a non\u2011NULL sales_channel (NOT NULL constraint), and the rates are calculated as (completed_orders / total_orders) * 100, matching the question's request.\", \"revised_sql\": null, \"confidence\": 0.95}"
+      },
+      "prompt_tokens": 2751,
+      "completion_tokens": 850,
+      "cost_usd": 0.0,
+      "latency_ms": 8701.0,
+      "temperature": 0.0,
+      "error": null
+    }
+  ],
+  "totals": {
+    "llm_calls": 1,
+    "prompt_tokens": 2751,
+    "completion_tokens": 850,
+    "cost_usd": 0.0,
+    "llm_latency_ms": 8701.0
+  }
+}

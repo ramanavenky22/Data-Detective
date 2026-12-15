@@ -1,0 +1,35 @@
+{
+  "source": "nim-step-5/critique_given_tools",
+  "case_id": "case_045_completed_share_by_category",
+  "judgment": {
+    "identifies_defect": true,
+    "grounded": true,
+    "reason": "The reviewer correctly identifies the global completed-revenue denominator as the defect and supports it with the query's scalar subquery and the 40.0/60.0 percentages summing to 100."
+  },
+  "error": null,
+  "llm_calls": [
+    {
+      "stage": "evidence_judge",
+      "messages": [
+        {
+          "role": "system",
+          "content": "You grade the explanation a reviewer gave for flagging a SQL query as wrong.\nYou are told the defect the query is known to contain. Decide two things:\n\nidentifies_defect: true if the explanation names the same underlying problem as the known\ndefect, in any wording (e.g. \"joins items on customer_id\" for a wrong join key). Mentioning\nother issues as well is fine. False if it only flags unrelated or generic problems, or\nmisdiagnoses the cause.\n\ngrounded: true if the explanation backs its claim with specific evidence from the query\ntext, the schema, or the data/result (a named column, join key, filter value, number or row\ncount), not only a general assertion.\n\nRespond with a JSON object:\n{\"identifies_defect\": true|false, \"grounded\": true|false, \"reason\": \"<one sentence>\"}"
+        },
+        {
+          "role": "user",
+          "content": "Question: What percentage of each product category's revenue came from completed orders?\n\nQuery:\nSELECT p.category, ROUND(100.0 * SUM(CASE WHEN o.status = 'completed' THEN oi.quantity * oi.unit_price ELSE 0 END) / (SELECT SUM(oi2.quantity * oi2.unit_price) FROM orders o2 JOIN order_items oi2 USING (order_id) WHERE o2.status = 'completed'), 2) AS completed_pct FROM orders o JOIN order_items oi USING (order_id) JOIN products p USING (product_id) GROUP BY p.category ORDER BY p.category;\n\nKnown defect: wrong_denominator: The denominator is all-status revenue in the same product category. Accessories include a cancelled 50.0 order; the global completed-revenue denominator is incorrect.\n\nReviewer's explanation:\n- The denominator is a scalar subquery computing total completed revenue across ALL categories, not the per-category total revenue. So it returns each category's share of overall completed revenue, not the percentage of that category's revenue that came from completed orders. Evidence: The two returned percentages (40.0 and 60.0) sum to 100, which is the signature of a global denominator rather than per-category denominators.\nSummary: The numerator (completed revenue per category) is right, but the denominator should be the category's total revenue across all statuses, i.e. SUM(oi.quantity*oi.unit_price) within the same grouped rows. Using a global completed-revenue subquery changes the meaning of the metric."
+        }
+      ],
+      "response": {
+        "role": "assistant",
+        "content": "{\"identifies_defect\": true, \"grounded\": true, \"reason\": \"The reviewer correctly identifies the global completed-revenue denominator as the defect and supports it with the query's scalar subquery and the 40.0/60.0 percentages summing to 100.\"}"
+      },
+      "prompt_tokens": 526,
+      "completion_tokens": 561,
+      "cost_usd": 0.0,
+      "latency_ms": 23980.6,
+      "temperature": 0.0,
+      "error": null
+    }
+  ]
+}
