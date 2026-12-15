@@ -2,7 +2,7 @@
 
   GET    /api/models                        configured models and whether they can be used
   GET    /api/database                      tables, columns, row counts and example questions
-  GET    /api/report                        evaluation report (llm_pipeline/report.py output)
+  GET    /api/report                        evaluation results from benchmark/results (see results.py)
   GET    /api/sessions                      session list
   POST   /api/sessions                      create a session
   GET    /api/sessions/{id}                 one session with its turns
@@ -37,12 +37,12 @@ sys.path.insert(0, str(REPO_DIR / "llm_pipeline"))
 sys.path.insert(0, str(REPO_DIR / "benchmark"))
 
 import agent  # noqa: E402
-from config import MODELS, OUTPUTS_DIR, get_model  # noqa: E402
+from config import MODELS, get_model  # noqa: E402
 from db import TABLES, load_cases  # noqa: E402
 from llm import LLM  # noqa: E402
 from tools import read_only_connection  # noqa: E402
 
-from . import sessions  # noqa: E402
+from . import results, sessions  # noqa: E402
 
 FRONTEND_DIST = REPO_DIR / "webapp" / "frontend" / "dist"
 
@@ -97,10 +97,10 @@ def database():
 
 @app.get("/api/report")
 def report():
-    path = OUTPUTS_DIR / "report.json"
-    if not path.exists():
-        raise HTTPException(404, "No report yet. Run: .venv/bin/python llm_pipeline/report.py")
-    return json.loads(path.read_text(encoding="utf-8"))
+    try:
+        return results.load(MODELS)
+    except FileNotFoundError as exc:
+        raise HTTPException(404, f"Missing result file: {exc.filename}") from exc
 
 
 @app.get("/api/sessions")

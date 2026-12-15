@@ -143,37 +143,30 @@ export type AgentEvent =
   | { type: 'refused'; reason: string }
   | { type: 'done'; turn: SavedTurn }
 
-export interface Metrics {
-  n_cases: number
+export interface Counts {
   tp: number
   fn: number
   fp: number
   tn: number
-  detection_rate: number | null
-  false_positive_rate: number | null
-  precision: number | null
-  accuracy: number | null
-  accepted_answer_accuracy: number | null
-  detection_by_error_type: Record<string, number | null>
+}
+
+export interface ModelResults {
+  model: string
+  answer_accuracy: Record<string, { n: number; correct: number; accuracy: number }>
+  detection: Record<string, { n: number; wrong_answers: number; detected: number; false_alarms: number }>
+  repair: Record<string, { n: number; wrong_before: number; fixed: number; broken: number }>
+  critics: Record<string, { n: number; detection_rate: number; false_positive_rate: number; tp_fn_fp_tn: number[] }>
+  cost: Record<
+    string,
+    { cases: number; failures: number; calls_per_case: number; tokens_per_case: number; mean_wall_time_s: number; cost_usd: number }
+  >
 }
 
 export interface Report {
-  generated_at: string
-  models: { name: string; model_id: string; open_source: boolean }[]
-  generation: { model: string; mode: string; correct: number; total: number; accuracy: number }[]
-  detection_own: ({ model: string; method: string } & Metrics)[]
-  detection_given: ({ model: string | null; method: string } & Metrics)[]
-  given_matrix: Record<string, { error_type: string; expected_detection: boolean; flags: Record<string, boolean> }>
-  repair: { model: string; mode: string; correct: number; total: number; accuracy: number; final_warning: Metrics | null }[]
-  cost_latency: {
-    model: string
-    mode: string
-    cases: number
-    failures: number
-    llm_calls: number
-    prompt_tokens: number
-    completion_tokens: number
-    cost_usd: number
-    mean_wall_time_ms: number | null
-  }[]
+  sources: Record<string, string>
+  frozen_commit: string | null
+  models: { name: string; open_source: boolean | null }[]
+  verifier: { frozen_v3: Counts; by_split: Record<string, Counts>; all: Counts }
+  critics_by_split: { model: string; variant: string; splits: Record<string, Counts> }[]
+  per_model: ModelResults[]
 }
