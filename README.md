@@ -39,6 +39,28 @@ python llm_pipeline/run.py --model nim-step-5,nim-nemotron-lightning-30b,nim-lag
 python llm_pipeline/report.py
 ```
 
+## Running the Web Application
+
+From the repository root, install the Python dependencies and configure the NVIDIA key in `.env` for LLM requests:
+
+```bash
+python3 -m venv .venv
+.venv/bin/python -m pip install -r webapp/requirements.txt -r llm_pipeline/requirements.txt
+cp .env.example .env
+```
+
+Set `NVIDIA_API_KEY` in `.env`, then install and build the frontend and start the backend:
+
+```bash
+cd webapp/frontend
+npm ci
+npm run build
+cd ../..
+.venv/bin/uvicorn webapp.api.server:app --reload --port 8000
+```
+
+Open [http://localhost:8000](http://localhost:8000) in your browser.
+
 ## Results
 
 Results, ablations, the held-out split and every caveat are in [benchmark/README.md](benchmark/README.md); the cross-model tables are in [benchmark/results/comparison/comparison.md](benchmark/results/comparison/comparison.md).
