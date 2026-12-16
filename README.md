@@ -8,7 +8,7 @@
 
 ## Abstract
 
-Data Detective is an evaluation-first LLM agent for investigating structured datasets using executable SQL and database tools. The project studies whether deterministic, execution-grounded verification can detect semantic data-analysis errors that an LLM’s own self-critique may miss. Using DuckDB and controlled test cases, the system will evaluate errors such as incorrect joins, duplicate aggregation, wrong denominators, incorrect filters, grouping mistakes, and missing-value handling. We will compare direct LLM analysis, tool-using LLM analysis, LLM self-critique, deterministic verification, and a hybrid verification-and-repair approach using objective ground truth and accuracy-based metrics.
+Data Detective is an evaluation-first LLM agent for investigating structured datasets using executable SQL and database tools. The project studies whether deterministic, execution-grounded verification can detect semantic data-analysis errors that an LLM’s own self-critique may miss. Using DuckDB and 83 controlled benchmark cases, the system evaluates errors such as incorrect joins, duplicate aggregation, wrong denominators, incorrect filters, grouping mistakes, and missing-value handling. The project compares three LLMs across direct analysis, tool-using analysis, and self-critique, and evaluates deterministic verification and verifier-guided repair against objective ground truth and accuracy-based metrics.
 
 ## Selected Track
 
@@ -20,6 +20,7 @@ Option 2 — LLMs + AI Agent System
 |---|---|
 | `benchmark/` | The DuckDB dataset, 83 test cases in three splits, the deterministic verifier, the evaluator and all results. Start with [benchmark/README.md](benchmark/README.md). |
 | `llm_pipeline/` | The LLM side: direct generation, the tool-using agent (planner, executor with `get_schema` / `inspect_table` / `run_sql`, critic), self-critique, verify-then-repair, few-shot prompts, model registry, the cross-model report and the evidence-quality scorer (`evidence_quality.py`). |
+| `webapp/` | The FastAPI backend and React/Vite frontend for the interactive Data Detective application. |
 | `tests/` | Regression tests for the verifier, evaluator, grader and pipeline. |
 
 ## Running It
